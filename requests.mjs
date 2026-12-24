@@ -1,5 +1,5 @@
 // Request rules from REQUEST.md. Pure functions: no storage, network or clock of their own.
-const randomUUID = () => crypto.randomUUID();
+const randomUUID = () => globalThis.crypto.randomUUID();
 
 export const TTL_MS = 72 * 60 * 60 * 1000;
 export const FINAL = new Set(['confirmed', 'rejected', 'expired', 'withdrawn']);
@@ -26,6 +26,8 @@ export const REQUEST_TYPES = {
   callback_request: { level: 'create', label: 'Callback', facts: ['reason'] },
   reschedule_request: { level: 'change', label: 'Reschedule', facts: ['booking_reference', 'new_time'] },
   cancel_request: { level: 'change', label: 'Cancel', facts: ['booking_reference'] },
+  refund_request: { level: 'change', label: 'Refund', facts: ['booking_reference', 'reason'] },
+  delete_request: { level: 'change', label: 'Delete my details', facts: ['reason'] },
 };
 
 const filled = value => typeof value === 'string' && value.trim().length > 0;

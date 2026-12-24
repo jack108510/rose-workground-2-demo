@@ -6,17 +6,28 @@ export class StoreError extends Error {
 }
 export const fail = (status, code, message) => { throw new StoreError(status, code, message); };
 export const clean = (value, max) => String(value ?? '').trim().slice(0, max);
-const list = (value, max, size) => clean(Array.isArray(value) ? value.join('\n') : value, max * size)
+const lines = (value, max, size) => clean(Array.isArray(value) ? value.join('\n') : value, max * size)
   .split('\n').map(item => clean(item, size)).filter(Boolean).slice(0, max);
+
+export const KINDS = { service: 'Services', price: 'Prices', hours: 'Hours', area: 'Service area', booking_rule: 'Booking rules',
+  faq: 'Questions and answers', policy: 'Policies', never_promise: 'Never promise' };
 
 export function normalizeProfile(input = {}) {
   const website = clean(input.website, 300);
-  if (website && !/^https:\/\/[^\s/]+\.[^\s]+$/.test(website)) fail(400, 'invalid', 'Website must start with https://');
+  if (website && !/^https:\/\/[^\s/?#@]+\.[^\s]+$/.test(website)) fail(400, 'invalid', 'Website must start with https://');
   const name = clean(input.name, 160);
   if (!name) fail(400, 'invalid', 'Business name is required');
   return { name, website, category: clean(input.category, 80), location: clean(input.location, 120),
-    serviceArea: clean(input.serviceArea, 200), description: clean(input.description, 1000),
-    services: list(input.services, 40, 120), facts: list(input.facts, 60, 600), neverPromise: list(input.neverPromise, 30, 300) };
+    serviceArea: clean(input.serviceArea, 200), description: clean(input.description, 1000) };
+}
+
+// One fact per line. "text | source" records where it came from. A fact keeps its date until it changes.
+export function normalizeKnowledge(input = {}, previous = [], now = Date.now()) {
+  return Object.keys(KINDS).flatMap(kind => lines(input[kind], 60, 700).map(line => {
+    const [text, source = 'owner'] = line.split(/\s+\|\s+/);
+    const same = previous.find(f => f.kind === kind && f.text === text && f.source === source);
+    return same ?? { id: `fact_${globalThis.crypto.randomUUID()}`, kind, text: clean(text, 500), source: clean(source, 200), updatedAt: new Date(now).toISOString() };
+  }));
 }
 
 export function normalizePolicy(input = {}) {
@@ -29,7 +40,12 @@ export function normalizePolicy(input = {}) {
     actions[type] = { enabled: entry.enabled === true };
     if (kind.level === 'create') Object.assign(actions[type], { agentMayDecide: entry.agentMayDecide === true,
       maxAmount: number(entry.maxAmount, 1e7), maxDiscountPercent: number(entry.maxDiscountPercent, 100) });
+    if (type === 'booking_request') actions[type].perDay = number(entry.perDay, 1000);
   }
-  return { paused: input.paused === true, actions };
+  const risky = Object.entries(actions).some(([type, a]) => a.enabled && REQUEST_TYPES[type].level === 'change');
+  if (risky && input.riskAccepted !== true) fail(400, 'confirm_risk', 'Tick the warning box before turning on actions that change or remove things');
+  const answers = Object.fromEntries(Object.keys(KINDS).filter(k => k !== 'never_promise').map(k => [k, input.answers?.[k] !== false]));
+  const to = input.escalation ?? {};
+  return { paused: input.paused === true, riskAccepted: risky, actions, answers,
+    escalation: { name: clean(to.name, 100), method: clean(to.method, 40), contact: clean(to.contact, 200) } };
 }
-
