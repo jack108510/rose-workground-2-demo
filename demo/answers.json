@@ -1,0 +1,297 @@
+{
+ "/api/rose-account-login": {
+  "token": "demo",
+  "ok": true,
+  "account": {
+   "email": "owner@rose.test",
+   "createdAt": "2026-12-24T18:31:24.918Z"
+  },
+  "security": {
+   "enabled": false,
+   "enabledAt": "",
+   "recoveryCodesRemaining": 0,
+   "sessions": [
+    {
+     "id": "cadLYxbwu3mr4pWWZcSl6-BcFhM",
+     "createdAt": "2026-12-24T18:31:32.719Z",
+     "lastSeenAt": "2026-12-24T18:31:32.719Z",
+     "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/5",
+     "current": true
+    }
+   ]
+  },
+  "widgetActive": true,
+  "supportRequests": [],
+  "business": {
+   "businessName": "Sample Drain Co",
+   "contactName": "Sample Owner",
+   "contactEmail": "owner@rose.test",
+   "phone": "",
+   "leadDestination": "owner@rose.test"
+  },
+  "customer": {
+   "businessName": "Sample Drain Co",
+   "website": "https://example.com",
+   "checkoutLeadId": "ck_d33deaad402845febaa0c4679e5adb46",
+   "clientId": "ck-d33deaad402845febaa0c4679e5adb46",
+   "provider": "",
+   "plan": "Rose Pro \u2014 CA$129/mo",
+   "dashboardPreviewUrl": "",
+   "knowledgeCount": 3
+  },
+  "install": {
+   "status": "checkout_started",
+   "stages": [
+    {
+     "key": "paid",
+     "label": "Payment verified",
+     "done": true,
+     "at": ""
+    },
+    {
+     "key": "guide_opened",
+     "label": "Install guide opened",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "access_sent",
+     "label": "Invite reported",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "access_help",
+     "label": "Access help requested",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "invite_received",
+     "label": "Access confirmed",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "installed",
+     "label": "Rose installed / connected",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "qa",
+     "label": "Chat, voice, and lead routing QA",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "live",
+     "label": "Rose live",
+     "done": false,
+     "at": ""
+    }
+   ],
+   "connected": false,
+   "verifiedWebsite": "",
+   "checkedWebsite": "",
+   "observedWidgetPage": null,
+   "lastPublicInstallCheck": null,
+   "ready": true,
+   "snippet": "<script src=\"https://wildroseautomations.ca/wildrose-widget-sandbox.js?v=site-assistant-1&client=ck-d33deaad402845febaa0c4679e5adb46\" data-api-base=\"https://wildrose-widget.wildeautomations.com\" data-business-id=\"ck-d33deaad402845febaa0c4679e5adb46\" data-website=\"https://example.com\" data-owner-email=\"owner@rose.test\" data-title=\"Sample Drain Co\" data-business-name=\"Sample Drain Co\" data-accent=\"#ff5722\" data-logo=\"https://wildroseautomations.ca/logos/wildrose.png\" data-subtitle=\"AI intake assistant\" async></script>"
+  },
+  "draftRevision": 0,
+  "draft": null,
+  "published": null,
+  "bootstrap": null,
+  "actions": []
+ },
+ "/api/rose-account-dashboard": {
+  "ok": true,
+  "account": {
+   "email": "owner@rose.test",
+   "createdAt": "2026-12-24T18:31:24.918Z"
+  },
+  "security": {
+   "enabled": false,
+   "enabledAt": "",
+   "recoveryCodesRemaining": 0,
+   "sessions": [
+    {
+     "id": "cadLYxbwu3mr4pWWZcSl6-BcFhM",
+     "createdAt": "2026-12-24T18:31:32.719Z",
+     "lastSeenAt": "2026-12-24T18:31:32.719Z",
+     "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/5",
+     "current": true
+    }
+   ]
+  },
+  "widgetActive": true,
+  "supportRequests": [],
+  "business": {
+   "businessName": "Sample Drain Co",
+   "contactName": "Sample Owner",
+   "contactEmail": "owner@rose.test",
+   "phone": "",
+   "leadDestination": "owner@rose.test"
+  },
+  "customer": {
+   "businessName": "Sample Drain Co",
+   "website": "https://example.com",
+   "checkoutLeadId": "ck_d33deaad402845febaa0c4679e5adb46",
+   "clientId": "ck-d33deaad402845febaa0c4679e5adb46",
+   "provider": "",
+   "plan": "Rose Pro \u2014 CA$129/mo",
+   "dashboardPreviewUrl": "",
+   "knowledgeCount": 3
+  },
+  "install": {
+   "status": "checkout_started",
+   "stages": [
+    {
+     "key": "paid",
+     "label": "Payment verified",
+     "done": true,
+     "at": ""
+    },
+    {
+     "key": "guide_opened",
+     "label": "Install guide opened",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "access_sent",
+     "label": "Invite reported",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "access_help",
+     "label": "Access help requested",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "invite_received",
+     "label": "Access confirmed",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "installed",
+     "label": "Rose installed / connected",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "qa",
+     "label": "Chat, voice, and lead routing QA",
+     "done": false,
+     "at": ""
+    },
+    {
+     "key": "live",
+     "label": "Rose live",
+     "done": false,
+     "at": ""
+    }
+   ],
+   "connected": false,
+   "verifiedWebsite": "",
+   "checkedWebsite": "",
+   "observedWidgetPage": null,
+   "lastPublicInstallCheck": null,
+   "ready": true,
+   "snippet": "<script src=\"https://wildroseautomations.ca/wildrose-widget-sandbox.js?v=site-assistant-1&client=ck-d33deaad402845febaa0c4679e5adb46\" data-api-base=\"https://wildrose-widget.wildeautomations.com\" data-business-id=\"ck-d33deaad402845febaa0c4679e5adb46\" data-website=\"https://example.com\" data-owner-email=\"owner@rose.test\" data-title=\"Sample Drain Co\" data-business-name=\"Sample Drain Co\" data-accent=\"#ff5722\" data-logo=\"https://wildroseautomations.ca/logos/wildrose.png\" data-subtitle=\"AI intake assistant\" async></script>"
+  },
+  "draftRevision": 0,
+  "draft": null,
+  "published": null,
+  "bootstrap": null,
+  "actions": []
+ },
+ "/api/rose-connections": {
+  "ok": true,
+  "connections": [],
+  "count": 0
+ },
+ "/api/rose-workflows": {
+  "ok": true,
+  "workflows": [],
+  "count": 0
+ },
+ "/api/rose-account-knowledge": {
+  "ok": true,
+  "notes": [
+   {
+    "id": "ctx_fdfb54c1a164",
+    "text": "Drain clearing: $150",
+    "source": "owner",
+    "sourceUrl": "",
+    "createdAt": "2026-12-24T18:31:24.918Z",
+    "updatedAt": "2026-12-24T18:31:24.918Z",
+    "revokedAt": ""
+   },
+   {
+    "id": "ctx_d1a190e7a8a5",
+    "text": "Open weekdays 8am to 5pm",
+    "source": "owner",
+    "sourceUrl": "",
+    "createdAt": "2026-12-24T18:31:24.918Z",
+    "updatedAt": "2026-12-24T18:31:24.918Z",
+    "revokedAt": ""
+   },
+   {
+    "id": "ctx_e20f5be231fc",
+    "text": "We serve Edmonton and St. Albert",
+    "source": "owner",
+    "sourceUrl": "",
+    "createdAt": "2026-12-24T18:31:24.918Z",
+    "updatedAt": "2026-12-24T18:31:24.918Z",
+    "revokedAt": ""
+   }
+  ],
+  "count": 3
+ },
+ "/api/rose-workflow-runs": {
+  "ok": true,
+  "runs": [],
+  "count": 0
+ },
+ "/api/rose-email-approvals": {
+  "ok": true,
+  "approvals": []
+ },
+ "/api/rose-review-notifications": {
+  "ok": true,
+  "items": []
+ },
+ "/api/rose-install-status": {
+  "ok": true,
+  "connected": false,
+  "status": "check_failed",
+  "verificationVersion": 2,
+  "checkedAt": "2026-12-24T18:31:33.525Z",
+  "website": "https://example.com",
+  "checkedWebsite": "",
+  "verifiedWebsite": "",
+  "hostingProvider": "",
+  "checkoutLeadId": "ck_d33deaad402845febaa0c4679e5adb46",
+  "clientId": "ck-d33deaad402845febaa0c4679e5adb46",
+  "checks": {
+   "siteReachable": {
+    "ok": false,
+    "error": "fetch failed"
+   },
+   "snippetInstalled": {
+    "ok": false,
+    "error": "fetch failed"
+   }
+  },
+  "message": "We could not automatically check the website right now. Wildrose can still install/test it manually."
+ },
+ "/api/rose-account-api-keys": {
+  "ok": true,
+  "keys": []
+ }
+}
