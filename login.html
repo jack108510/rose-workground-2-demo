@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Rose Workground</title>
+<link rel="stylesheet" href="./signin-before.css">
+<link rel="stylesheet" href="./auth-reference.css">
+<link rel="stylesheet" href="./signin-after.css">
+</head>
+<body>
+<div class="dg-gate" id="desktopGate" role="note" aria-label="Desktop only"><p class="dg-mark" aria-hidden="true">✳</p><p class="dg-eyebrow">ROSE WORKGROUND</p><h1>This one needs a bigger screen.</h1><p class="dg-copy">Rose Workground is a desktop tool, so it is not available on phones or small screens. Open this page on a computer to sign in and get to work.</p><div class="dg-rule" aria-hidden="true"></div></div>
+  <main class="layout">
+    <section class="story" aria-label="Rose Workground"></section>
+    <section class="panel" aria-label="Account access">
+      <form class="login" id="loginForm" novalidate>
+        <p class="form-eyebrow">Rose Workground</p>
+        <h2 id="formTitle">Welcome to<br>your Workground.</h2>
+        <p class="intro">Sign in to continue managing your AI assistant, workflows, and settings.</p>
+        <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="you@yourbusiness.com" required></div>
+        <div class="field"><label for="password">Password</label><div class="password-wrap"><input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required><button class="reveal" id="revealPassword" type="button" aria-label="Show password">Show</button></div></div>
+        <div class="field mfa-code"><label for="mfaCode">Authenticator or recovery code</label><input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code or recovery code"><small>Use the code in your authenticator app. A saved recovery code also works.</small></div>
+        <button class="submit" id="submitButton" type="submit">Sign in to Workground&nbsp; →</button>
+        <button class="switch-mode mfa-back" id="mfaBack" type="button">Use a different account</button>
+        <p class="message" id="message" role="alert" aria-live="polite"></p>
+        <div class="divider" aria-hidden="true"></div>
+        <p class="help"><button class="switch-mode" id="showReset" type="button">Forgot password?</button></p>
+        <p class="help">First time here? <button class="switch-mode" id="showSignup" type="button">Set up your account</button></p>
+      </form>
+      <form class="reset" id="resetForm" novalidate>
+        <p class="form-eyebrow">Account access</p>
+        <h2>Reset your password.</h2>
+        <p class="intro" id="resetIntro">Enter your Workground email and we’ll send a secure reset link.</p>
+        <div class="field"><label for="resetEmail">Email</label><input id="resetEmail" type="email" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" required></div>
+        <div class="field reset-password"><label for="resetPassword">New password</label><input id="resetPassword" type="password" autocomplete="new-password" minlength="15"></div>
+        <div class="field reset-password"><label for="resetConfirm">Confirm new password</label><input id="resetConfirm" type="password" autocomplete="new-password" minlength="15"></div>
+        <button class="submit" id="resetButton" type="submit">Send reset link</button>
+        <p class="message" id="resetMessage" role="alert" aria-live="polite"></p>
+        <p class="help"><button class="switch-mode" id="resetShowLogin" type="button">Back to sign in</button></p>
+      </form>
+    </section>
+  </main>
+<script type="module" src="./demo-api.js"></script><script type="module" src="./signin.js"></script>
+</body>
+</html>

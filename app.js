@@ -23,11 +23,12 @@ const KINDS = { service: 'Services, one per line', price: 'Prices, one per line.
 const words = value => String(value).replaceAll('_', ' ');
 const when = at => (at ? new Date(at).toLocaleString() : 'never');
 let me = {};
+const signIn = hash => location.replace(`login.html${hash ?? ''}`);
 
 async function api(url, body) {
   const res = await fetch(`/api/${url}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const data = await res.json();
-  if (res.status === 401 && url !== 'login') { signIn(); throw new Error(data.error); }
+  if (res.status === 401) { signIn(); throw new Error(data.error); }
   if (!res.ok) throw new Error(data.error);
   return data;
 }
@@ -70,29 +71,9 @@ function frame(active, ...content) {
   const tab = (label, hash) => h('button', { class: active === label ? 'on' : '', onclick: () => go(hash) }, label);
   root.replaceChildren(h('header', { class: 'top' }, h('span', { class: 'mark' }, 'ROSE'), tab('Clients', ''), tab('Requests', 'requests'),
     me.role === 'owner' && !window.DEMO ? tab('Team', 'team') : null, h('span', { class: 'spacer' }),
-    button(window.DEMO ? 'Reset demo' : 'Sign out', async () => { await api('logout', {}); go(''); if (window.DEMO) await route(); else signIn(); })),
+    window.DEMO ? button('Reset demo', async () => { await api('reset', {}); signIn(); }) : null,
+    button('Sign out', async () => { await api('logout', {}); signIn(); })),
   h('main', {}, window.DEMO ? h('p', { class: 'muted' }, 'Demo: what you type stays in this browser. Nothing is sent or published anywhere.') : null, ...content));
-}
-
-function authPage(title, fields, label, work) {
-  const error = h('p', { class: 'error', role: 'alert' });
-  root.replaceChildren(h('div', { class: 'auth-gate', style: 'display:grid;place-items:center;min-height:100vh;padding:20px' },
-    h('div', { class: 'auth-experience', style: 'display:grid;overflow:hidden' },
-      h('section', { class: 'auth-story' }, h('div', { class: 'auth-brand' }, 'Rose'),
-        h('div', { class: 'auth-story-copy' }, h('h2', {}, 'Your business, ', h('em', {}, 'ready for agents.')),
-          h('p', {}, 'Set what your agent knows and may do, then answer requests in one place.'))),
-      h('section', { class: 'auth-card' }, h('form', { class: 'auth-card-inner', onsubmit: async event => {
-        event.preventDefault();
-        try { await work(); } catch (failure) { error.textContent = failure.message; }
-      } }, h('h1', {}, title), nodes(fields), error, submit(label))))));
-}
-function signIn() {
-  const fields = { email: field('Email', '', { type: 'email' }), password: field('Password', '', { type: 'password' }) };
-  authPage('Sign in', fields, 'Sign in', async () => { await api('login', values(fields)); await route(); });
-}
-function acceptInvite(token) {
-  const fields = { password: field('Choose a password (10 or more characters)', '', { type: 'password' }) };
-  authPage('Accept your invite', fields, 'Create my sign-in', async () => { await api('accept-invite', { token, ...values(fields) }); go(''); await route(); });
 }
 
 async function clients() {
@@ -349,7 +330,7 @@ async function team() {
 
 async function route() {
   const [page, id] = location.hash.slice(1).split('/');
-  if (page === 'invite') return acceptInvite(id);
+  if (page === 'invite') return signIn(`#invite/${id}`);
   try {
     me = await api('me');
     if (page === 'requests') await requests();
@@ -357,7 +338,7 @@ async function route() {
     else if (page === 'business') await business(id);
     else await clients();
   } catch (error) {
-    if (!document.querySelector('.auth-gate')) notice(error.message);
+    notice(error.message);
   }
 }
 window.onhashchange = route;
