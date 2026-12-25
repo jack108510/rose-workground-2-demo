@@ -108,4 +108,145 @@
   nav.addEventListener('click', event => { if (!event.target.closest('.ra-tab')) show(false); }, true);
   document.body.append(panel);
   new MutationObserver(placeCard).observe(document.getElementById('messages'), { childList: true });
+
+  // ---- Workstation: talk on the left, watch the automation being built on the right ----
+  const right = document.querySelector('aside.right'), app = document.querySelector('.app'), input = document.getElementById('commandInput');
+  if (!right || !app || !input) return;
+  const KINDS = {
+    quote_request: { name: 'Quotes', asks: 'Another business asks for a quote', needs: 'Service, location, contact and permission to share it' },
+    booking_request: { name: 'Bookings', asks: 'Another business asks to book a job', needs: 'Service, date, location, contact and permission' },
+    callback_request: { name: 'Callbacks', asks: 'Another business asks for a call back', needs: 'Reason, contact and permission' },
+  };
+  let mode = 'work', kind = 'quote_request', view = null, lit = null, greeted = false;
+  const board = el('div', { className: 'ws', 'aria-label': 'Automation workstation' });
+  const modeButton = (label, value) => button(label, () => setMode(value));
+  const workButton = modeButton('Automations', 'work'), widgetButton = modeButton('Widget', 'widget');
+  right.prepend(el('div', { className: 'ws-switch' }, workButton, widgetButton), board);
+  const building = () => document.querySelector('.section-tab.active:not(.ra-tab)')?.dataset.section === 'Appearance';
+  const say = (who, text) => window.add(who, text);
+
+  function setMode(value) {
+    mode = value;
+    right.classList.toggle('ws-on', mode === 'work');
+    workButton.classList.toggle('on', mode === 'work');
+    widgetButton.classList.toggle('on', mode !== 'work');
+    input.placeholder = mode === 'work' ? 'Tell Rose what to automate…' : 'Tell the builder what to change…';
+    if (mode === 'work') draw().catch(failed);
+  }
+  const failed = error => board.replaceChildren(el('p', { className: 'ra-message' }, error.message));
+  const current = () => view.business.policy.actions;
+  const settings = (change = {}) => {
+    const p = view.business.policy, a = p.actions;
+    return { paused: p.paused, quote: a.quote_request.enabled, booking: a.booking_request.enabled, callback: a.callback_request.enabled,
+      maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', perDay: a.booking_request.perDay ?? '', ...change };
+  };
+  const rule = type => {
+    const a = current()[type];
+    if (type === 'quote_request') return a.agentMayDecide ? `Price on your list and $${a.maxAmount} or less: sent by itself. Anything else comes to you.` : 'You approve, counter or reject each one.';
+    if (type === 'booking_request') return `You approve each one.${a.perDay === undefined ? '' : ` No more than ${a.perDay} a day.`}`;
+    return 'It waits for you to answer.';
+  };
+  const status = type => (!current()[type].enabled ? 'Off' : view.business.policy.paused ? 'Paused' : view.business.published ? 'Live' : 'Draft');
+
+  async function draw() {
+    view = await api('state');
+    const on = current()[kind].enabled;
+    const decided = lit && ['approved', 'countered', 'confirmed'].includes(lit);
+    const steps = [
+      ['Trigger', KINDS[kind].asks, Boolean(lit)],
+      ['Check', KINDS[kind].needs, Boolean(lit)],
+      ['Your rule', rule(kind), Boolean(lit)],
+      ['Answer', lit === 'waiting_on_business' ? 'Waiting on you' : 'An offer goes back to them', Boolean(lit)],
+      ['They confirm', 'Nothing is agreed until they do', decided && lit === 'confirmed'],
+      ['Done', kind === 'booking_request' ? 'The job goes on your calendar feed' : 'Marked confirmed in your pipeline', lit === 'confirmed'],
+    ];
+    const stage = (title, states) => {
+      const items = view.requests.filter(r => states(r.state));
+      return el('div', { className: 'ws-stage' }, el('b', {}, `${title} · ${items.length}`), items.slice(0, 3).map(r => el('div', { className: 'ws-deal' },
+        el('span', {}, `${words(r.type).replace(' request', '')}${r.offer?.terms.amount ? ` · $${r.offer.terms.amount}` : ''}${r.test ? ' · test' : ''}`),
+        r.test && r.state === 'approved' && button('They confirm', () => confirmTest(r)),
+        r.state === 'waiting_on_business' && button('Answer', () => tab.click()))));
+    };
+    board.replaceChildren(
+      el('div', { className: 'ws-head' }, el('div', {}, el('small', {}, 'Business to business pipeline'), el('h2', {}, 'Automations')),
+        el('div', { className: 'ra-row' }, button('Test run', () => run(testRun)), button(view.business.published ? 'Publish changes' : 'Publish', () => run(publish), true))),
+      el('div', { className: 'ws-kinds' }, Object.entries(KINDS).map(([type, k]) =>
+        el('button', { type: 'button', className: type === kind ? 'on' : '', onclick: () => { kind = type; lit = null; draw().catch(failed); } }, k.name, el('i', {}, status(type))))),
+      el('ol', { className: on ? 'ws-flow' : 'ws-flow ws-off' }, steps.map(([title, text, done]) => el('li', { className: done ? 'done' : '' }, el('b', {}, title), el('span', {}, text)))),
+      el('div', { className: 'ws-pipeline' },
+        stage('Waiting on you', s => s === 'waiting_on_business'),
+        stage('With them', s => !['waiting_on_business', 'confirmed', 'rejected', 'withdrawn', 'expired'].includes(s)),
+        stage('Confirmed', s => s === 'confirmed')));
+  }
+  // Errors from a button or a message are answered in the chat.
+  const run = async work => { try { await work(); } catch (error) { say('assistant', error.message); } await draw().catch(failed); };
+  async function publish() {
+    await api('publish');
+    say('assistant', 'Published. Customer agents now see your rules and saved business facts.');
+  }
+  async function testRun() {
+    const type = kind, made = await api('test', { type });
+    await draw();
+    const request = view.requests.find(r => r.id === made.requestId || r.id === made.request_id || r.id === made.id) ?? view.requests[0];
+    lit = request.state;
+    say('assistant', request.offer ? `Test run: the offer went out at $${request.offer.terms.amount}. Press "They confirm" to finish it.` : 'Test run: the request is waiting on you. Press "Answer" to approve, counter or reject it.');
+  }
+  const confirmTest = request => run(async () => {
+    await api('act', { id: request.id, action: 'confirm', version: request.version, asCustomer: true, offerId: request.offer.offerId });
+    lit = 'confirmed';
+    say('assistant', 'The test customer confirmed.');
+  });
+
+  // Plain phrases only. There is no AI behind this box yet.
+  const HELP = 'I can build three automations here. Try:\n• Send quotes by themselves up to $200\n• Ask me before sending any quote\n• Take bookings, max 3 a day\n• Accept callbacks\n• Turn off bookings\n• Test run\n• Publish';
+  async function understand(text) {
+    const t = text.toLowerCase().replaceAll(',', '');
+    view = await api('state');
+    if (/\b(resume|unpause)\b/.test(t)) return save({ paused: false }, 'Resumed.');
+    if (/\bpause\b/.test(t)) return save({ paused: true }, 'Paused. Nothing new is accepted.');
+    if (/\b(test|try it|run it|dry run)\b/.test(t)) return testRun();
+    if (/\b(publish|go live)\b/.test(t)) return publish();
+    const perDay = /(\d+)\s*(?:jobs?|bookings?)?\s*(?:a|per|each)\s*day/.exec(t)?.[1];
+    const askMe = /(ask me|check with me|i(?:'|’)?ll (?:approve|decide)|i (?:approve|decide)|by hand|manual|before sending|don(?:'|’)?t (?:auto|send .* by))/.test(t);
+    const amount = /(?:\$\s*|(?:under|up to|below|max(?:imum)? of|limit of)\s+\$?)(\d+(?:\.\d\d)?)/.exec(t)?.[1];
+    const type = /call ?back|call me/.test(t) ? 'callback_request' : perDay || /\bbook|appointment|schedul/.test(t) ? 'booking_request'
+      : amount || /quote|price|estimate/.test(t) ? 'quote_request' : null;
+    if (!type) return say('assistant', HELP);
+    kind = type; lit = null;
+    const key = { quote_request: 'quote', booking_request: 'booking', callback_request: 'callback' }[type];
+    const off = !amount && !perDay && !askMe && /(turn off|switch off|stop|disable|remove|no more|don(?:'|’)?t (?:take|accept|allow))/.test(t);
+    const change = { [key]: !off };
+    if (type === 'quote_request' && askMe) change.maxAmount = '';
+    else if (type === 'quote_request' && amount) change.maxAmount = amount;
+    if (type === 'booking_request' && perDay) change.perDay = perDay;
+    return save(change, off ? `${KINDS[type].name} turned off.` : null);
+  }
+  async function save(change, reply) {
+    await api('rules', settings(change));
+    view = await api('state');
+    const live = view.business.published ? 'It is in effect now.' : 'It is a draft until you press Publish.';
+    say('assistant', reply ?? `${KINDS[kind].name} are on. ${rule(kind)} ${live}`);
+  }
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'commandForm' || mode !== 'work' || !building()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const text = input.value.trim();
+    if (!text) return;
+    say('user', text);
+    input.value = '';
+    input.style.height = 'auto';
+    run(() => understand(text));
+  }, true);
+
+  // Start once the old page has accepted the sign-in.
+  const begin = () => {
+    if (greeted || !document.body.classList.contains('account-validated') || !building()) return;
+    greeted = true;
+    say('assistant', `Let's build your business to business automations. Tell me what another business may ask for, and watch it take shape on the right.\n\n${HELP}`);
+    setMode('work');
+  };
+  new MutationObserver(begin).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  nav.addEventListener('click', () => setTimeout(() => { if (building() && mode === 'work') draw().catch(failed); }));
+  begin();
 })();

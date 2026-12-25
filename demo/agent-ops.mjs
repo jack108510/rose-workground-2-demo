@@ -26,16 +26,20 @@ export function agentOperations(core, oldCall) {
       return core.savePolicy(who, id, { paused: body.paused, actions: { quote_request: { enabled: body.quote, agentMayDecide: max !== '', maxAmount: max },
         booking_request: { enabled: body.booking, perDay: body.perDay }, callback_request: { enabled: body.callback } } });
     }
-    if (op === 'publish') {
+    // The old account's saved notes become the facts agents are told.
+    const sync = async () => {
       const { notes = [] } = await oldCall('rose-account-knowledge', token, 'GET');
       const knowledge = {};
       for (const item of notes) (knowledge[kindOf(item.text)] ??= []).push(item.text.replaceAll('\n', ' '));
       const saved = core.saveProfile(who, id, { baseRevision: business.revision, profile: { ...business.profile, name, website: https(website) } });
-      const facts = core.saveKnowledge(who, id, { baseRevision: saved.revision, knowledge: Object.fromEntries(Object.entries(knowledge).map(([k, v]) => [k, v.join('\n')])) });
-      return core.publish(who, id, { baseRevision: facts.revision });
-    }
+      return core.saveKnowledge(who, id, { baseRevision: saved.revision, knowledge: Object.fromEntries(Object.entries(knowledge).map(([k, v]) => [k, v.join('\n')])) });
+    };
+    if (op === 'publish') return core.publish(who, id, { baseRevision: (await sync()).revision });
     if (op === 'test') {
-      const reply = core.rehearse(who, id, { tool: 'send_request', args: { type: 'quote_request', details: { service: 'Drain clearing', location: 'Edmonton',
+      // Before the first publish a test still needs the saved prices.
+      if (!core.detail(who, id).published) await sync();
+      const type = ['booking_request', 'callback_request'].includes(body.type) ? body.type : 'quote_request';
+      const reply = core.rehearse(who, id, { tool: 'send_request', args: { type, details: { service: 'Drain clearing', location: 'Edmonton', date: '2030-01-04', preferred_time: 'Friday', reason: 'Test call',
         contact: { name: 'Test Customer', email: 'test@example.com' }, contact_consent: true } } });
       if (!reply.ok) throw Object.assign(new Error(reply.result.message), { status: 409 });
       return reply.result;
