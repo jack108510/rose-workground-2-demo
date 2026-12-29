@@ -17,10 +17,13 @@ const nowhere = () => { throw Object.assign(new Error('The demo sends nothing ou
 const lists = fetch(new URL('tools.json', import.meta.url)).then(r => r.json());
 // Each tool's real list of calls, from Composio's public docs. No account is connected and nothing is ever run.
 const tools = { catalog: async toolkit => (await lists)[toolkit] ?? [], run: async () => ({ ok: false, error: 'The test copy runs nothing' }) };
+// Suggestions Rose's AI really gave for these lists, saved. The page says so, and no AI is called here.
+const picks = fetch(new URL('suggestions.json', import.meta.url)).then(r => r.json());
+const ai = { saved: true, recommend: async (business, { app, tools: calls }) => ((await picks)[app] ?? []).filter(p => calls.some(c => c.slug === p.slug && !c.allowed && c.kind === 'read')) };
 const core = createCore({ repo, tools, baseUrl: 'https://demo.invalid', io: { publishFeed() {}, checkUrl: nowhere, send: async () => nowhere(), readText: async () => nowhere() } });
 const recorded = fetch(new URL('answers.json', import.meta.url)).then(r => r.json());
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const operation = agentOperations(core, async route => (route === 'rose-connections' ? connections() : (await recorded)[`/api/${route}`]), null, true);
+const operation = agentOperations(core, async route => (route === 'rose-connections' ? connections() : (await recorded)[`/api/${route}`]), ai, true);
 function connections() { return { ok: true, connections: (data.connected ?? []).map(toolkit => ({ toolkit, status: 'connected', userId: 'test' })) }; }
 export async function connect(toolkit) {
   if (!(await lists)[toolkit]) return false;
