@@ -1,0 +1,348 @@
+// The only new screens in the old Workground: a Requests tab, and an agent card under Settings.
+// Text is always added as text, never as HTML: request details come from untrusted agents.
+(() => {
+  const el = (tag, props = {}, ...kids) => {
+    const node = document.createElement(tag);
+    Object.entries(props).forEach(([k, v]) => { if (k.startsWith('on') || k in node) node[k] = v; else node.setAttribute(k, v); });
+    node.append(...kids.flat().filter(Boolean));
+    return node;
+  };
+  const token = () => localStorage.getItem('wildroseDashboardToken') || '';
+  const api = async (op, body = {}) => {
+    const res = await fetch(`${window.ROSE_AGENT_SERVICE || ''}/agent-api/${op}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token()}` }, body: JSON.stringify({ ...body, ...(window.ROSE_SERVER_ID ? { server: window.ROSE_SERVER_ID } : {}) }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    return data;
+  };
+  const words = text => String(text).replaceAll('_', ' ');
+  const message = el('p', { className: 'ra-message', role: 'status' });
+  const act = (work, after) => async () => {
+    message.textContent = '';
+    try { await work(); await after(); } catch (error) { message.textContent = error.message; alert(error.message); }
+  };
+  const button = (label, onclick, primary) => el('button', { type: 'button', className: primary ? 'ra-button ra-primary' : 'ra-button', onclick }, label);
+
+  // ---- Requests tab ----
+  const panel = el('section', { className: 'ra-panel', hidden: true, 'aria-label': 'Requests' });
+  const tab = el('button', { type: 'button', className: 'section-tab ra-tab' }, 'Requests');
+  function requestCard(r, after) {
+    const amount = el('input', { type: 'number', placeholder: 'Amount ($)', 'aria-label': 'Amount in dollars', value: r.offer?.terms.amount ?? '' });
+    const reply = el('input', { placeholder: 'Note or question', 'aria-label': 'Note or question' });
+    const move = (action, extra = {}) => act(() => api('act', { id: r.id, action, version: r.version, ...extra }), after);
+    const answer = (label, action, primary) => button(label, () => move(action, {
+      terms: { ...(amount.value ? { amount: Number(amount.value) } : {}), ...(reply.value ? { note: reply.value } : {}) }, ...(reply.value ? { message: reply.value } : {}) })(), primary);
+    const { contact, contact_consent, ...facts } = r.details;
+    return el('article', { className: 'ra-card' },
+      el('h3', {}, `${words(r.type)} · ${words(r.state)}${r.test ? ' · test' : ''}`),
+      el('p', {}, [...Object.entries(facts).map(([k, v]) => `${words(k)}: ${v}`), `${contact?.name ?? ''} ${contact?.email ?? contact?.phone ?? ''}`].join(' · ')),
+      r.offer && el('p', {}, `On offer: ${Object.entries(r.offer.terms).map(([k, v]) => `${k} ${v}`).join(', ') || 'as requested'}`),
+      r.state === 'waiting_on_business' && el('div', { className: 'ra-row' }, amount, reply, answer('Approve', 'approve', true), answer('Counter', 'counter'), answer('Ask for info', 'ask_info')),
+      isOpen(r) && el('div', { className: 'ra-row' }, button('Reject', move('reject')),
+        r.test && r.state === 'approved' && button('Customer confirms', move('confirm', { asCustomer: true, offerId: r.offer.offerId })),
+        r.test && r.state === 'countered' && button('Customer accepts', move('accept_counter', { asCustomer: true, offerId: r.offer.offerId }))));
+  }
+  const isOpen = r => !['confirmed', 'rejected', 'withdrawn', 'expired'].includes(r.state);
+  async function drawRequests() {
+    const { requests, business } = await api('state');
+    panel.replaceChildren(el('div', { className: 'ra-inner' },
+      el('div', { className: 'ra-row' }, el('h2', {}, 'Requests from customer agents'), button('Refresh', act(async () => {}, drawRequests))),
+      !business.published && el('p', {}, 'Your agent is not published yet. Turn it on under Settings.'),
+      message,
+      ...(requests.length ? requests.map(r => requestCard(r, drawRequests)) : [el('p', {}, 'No requests yet.')])));
+  }
+  // While Requests is open it is the only tab marked; closing it gives the mark back.
+  let under = null;
+  const show = on => {
+    if (on && panel.hidden) { under = document.querySelector('.section-tab.active:not(.ra-tab)'); under?.classList.remove('active'); }
+    if (!on && !panel.hidden && !document.querySelector('.section-tab.active:not(.ra-tab)')) under?.classList.add('active');
+    panel.hidden = !on;
+    tab.classList.toggle('active', on);
+    const header = document.querySelector('header.top');
+    if (header) panel.style.setProperty('--ra-top', `${header.getBoundingClientRect().bottom}px`);
+  };
+  tab.onclick = event => { event.stopPropagation(); show(true); drawRequests().catch(error => { panel.textContent = error.message; }); };
+
+  // ---- Agent card in Settings ----
+  async function agentCard(card) {
+    const { business } = await api('state');
+    const p = business.policy;
+    const box = (label, checked) => { const input = el('input', { type: 'checkbox', checked }); return [input, el('label', {}, input, ` ${label}`)]; };
+    const number = (label, value) => { const input = el('input', { type: 'number', value: value ?? '' }); return [input, el('label', {}, label, input)]; };
+    const [quote, quoteRow] = box('Accept quote requests', p.actions.quote_request.enabled);
+    const [booking, bookingRow] = box('Accept booking requests', p.actions.booking_request.enabled);
+    const [callback, callbackRow] = box('Accept callback requests', p.actions.callback_request.enabled);
+    const [paused, pausedRow] = box('Pause everything', p.paused);
+    const [max, maxRow] = number('Agent may quote a listed price up to ($)', p.actions.quote_request.maxAmount);
+    const [perDay, perDayRow] = number('Most bookings per day', p.actions.booking_request.perDay);
+    const out = el('pre', { className: 'ra-out' });
+    const again = () => agentCard(card);
+    const rules = () => api('rules', { paused: paused.checked, quote: quote.checked, booking: booking.checked, callback: callback.checked, maxAmount: max.value, perDay: perDay.value });
+    card.replaceChildren(el('h3', {}, 'Customer agents'),
+      el('p', {}, 'What Claude, ChatGPT and other customer agents may ask your business for. Everything is off until you turn it on.'),
+      quoteRow, bookingRow, callbackRow, maxRow, perDayRow, pausedRow,
+      el('div', { className: 'ra-row' }, button('Save', act(rules, again), true),
+        button(business.published ? 'Publish latest facts' : 'Publish to agents', act(async () => { await rules(); await api('publish'); }, again), true),
+        button('Send a test quote', act(async () => { await rules(); await api('test'); }, async () => { tab.click(); }))),
+      el('p', {}, business.published ? `Live at ${business.endpoint} with ${business.factCount} facts from your saved business knowledge.` : 'Not published. Publishing uses your saved business name, website and business knowledge.'),
+      el('div', { className: 'ra-row' }, button('Make a test key for Claude Code', act(async () => {
+        const made = await api('key');
+        out.textContent = `claude mcp add --transport http rose-test ${business.endpoint} --header "Authorization: Bearer ${made.key}"`;
+      }, async () => {}))), out, message);
+  }
+  function placeCard() {
+    const active = document.querySelector('.section-tab.active:not(.ra-tab)')?.dataset.section;
+    const messages = document.getElementById('messages');
+    if (active !== 'Settings' || !token() || !messages || messages.querySelector('.ra-agent')) return;
+    const card = el('section', { className: 'ra-card ra-agent' }, el('h3', {}, 'Customer agents'));
+    // Under the Settings heading when there is one.
+    let after = messages.querySelector('h1, h2');
+    while (after && after.parentElement !== messages && !after.parentElement.querySelector('.settings-nav, [class*="settings"] nav, nav')) after = after.parentElement;
+    if (after) after.after(card); else messages.prepend(card);
+    agentCard(card).catch(error => card.append(el('p', {}, error.message)));
+  }
+
+  const nav = document.querySelector('nav.sections');
+  if (!nav) return;
+  nav.querySelector('[data-section="Settings"]').before(tab);
+  // Before the old page's own handler, so it sets the mark on whichever tab was picked.
+  nav.addEventListener('click', event => { if (!event.target.closest('.ra-tab')) show(false); }, true);
+  document.body.append(panel);
+  new MutationObserver(placeCard).observe(document.getElementById('messages'), { childList: true });
+
+  // ---- The sheet: this business's MCP server, its apps, and which calls are allowed ----
+  // The drawing is the server's own answer. The server refuses anything not allowed, whatever this page shows.
+  const right = document.querySelector('aside.right'), app = document.querySelector('.app'), input = document.getElementById('commandInput');
+  if (!right || !app || !input) return;
+  nav.querySelector('[data-section="Workflows"]')?.setAttribute('hidden', '');
+  let mode = 'work', view = null, server = null, started = false, note = '', trouble = '', loaded = false, linked = '', command = '';
+  const open = new Set(), filters = new Map();
+  const SVG = 'http://www.w3.org/2000/svg';
+  const wires = document.createElementNS(SVG, 'svg');
+  wires.setAttribute('class', 'gp-wires');
+  const says = el('span', { className: 'gp-says' });
+  const rose = el('div', { className: 'gp-agent', hidden: true }, el('span', { className: 'gp-mark' }, el('img', { src: 'logos/wildrose.png', alt: '' })), says);
+  const hub = el('section', { className: 'ms-hub', 'aria-label': 'Your MCP server' }), apps = el('div', { className: 'ms-apps' });
+  const sheet = el('div', { className: 'gp-sheet' }, wires, el('div', { className: 'ms-grid' }, hub, apps), rose);
+  const board = el('div', { className: 'ws gp', 'aria-label': 'MCP server' }, sheet);
+  const modeButton = (label, value) => button(label, () => setMode(value));
+  const workButton = modeButton('MCP server', 'work'), widgetButton = modeButton('Widget', 'widget');
+  right.prepend(el('div', { className: 'ws-switch' }, workButton, widgetButton), board);
+  const building = () => document.querySelector('.section-tab.active:not(.ra-tab)')?.dataset.section === 'Appearance';
+
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  const run = async (op, body) => {
+    try { server = await api(op, body); trouble = ''; } catch (error) { trouble = error.message; }
+    drawServer();
+  };
+  const nameOf = toolkit => window.toolMeta(toolkit).name || toolkit;
+  // "GMAIL_FETCH_EMAILS" reads better as "Fetch emails" under the Gmail heading.
+  const callName = (tool, toolkit) => (tool.name && tool.name !== tool.slug ? tool.name : words(tool.slug.toLowerCase().replace(`${toolkit}_`, ''))).replace(/^./, c => c.toUpperCase());
+
+  function activityText(e) {
+    const slug = e.detail.split(':')[0], app = server.apps.find(a => a.tools?.some(t => t.slug === slug));
+    return app ? `${nameOf(app.toolkit)}: ${callName(app.tools.find(t => t.slug === slug), app.toolkit)}` : words(slug.toLowerCase());
+  }
+  function drawHub() {
+    const allowed = (server?.apps ?? []).flatMap(a => a.tools ?? []).filter(t => t.allowed).length;
+    const status = !server ? 'Not reachable' : server.paused ? 'Paused' : 'On';
+    hub.replaceChildren(...[
+      el('a', { className: 'ms-back', href: 'v2.html' }, '← All MCP servers'),
+      el('div', { className: 'ms-title' }, el('img', { src: 'logos/wildrose.png', alt: '' }), el('div', {}, el('h2', {}, server?.name || 'MCP server'), server?.name && el('span', {}, 'MCP server'))),
+      el('p', { className: `ms-status${server && !server.paused ? ' on' : ''}` }, el('i'), status),
+      server && el('p', {}, allowed ? `Agents with a key can use ${allowed} app ${allowed === 1 ? 'call' : 'calls'}.` : 'Agents cannot use any app calls yet.'),
+      trouble && el('p', { className: 'gp-bad', role: 'alert' }, trouble === 'Not found' ? 'The MCP server needs its update before it can list app calls.' : trouble),
+      server && el('div', { className: 'ra-row' }, button(server.paused ? 'Resume' : 'Pause all', () => run('pause', { paused: !server.paused })),
+        button('Add an agent', async () => {
+          try { command = `claude mcp add --transport http ${(server.name || 'my-business').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'my-business'} ${server.endpoint} --header "Authorization: Bearer ${(await api('key', { name: 'Agent', apps: true })).key}"`; } catch (error) { trouble = error.message; }
+          await run('server');
+        }, true)),
+      command && el('div', { className: 'ms-key' }, el('p', {}, 'Paste this into Claude Code. The key is shown once, so copy it now.'), el('code', {}, command),
+        el('div', { className: 'ra-row' }, button('Copy', () => navigator.clipboard.writeText(command)), button('Done', () => { command = ''; drawServer(); }))),
+      server?.keys.length ? el('div', {}, el('h3', {}, 'Agents with a key'), el('ul', { className: 'ms-list' }, server.keys.map(k => el('li', {}, el('span', {}, `${k.name}, ${k.apps ? 'can use allowed calls' : 'customer requests only'}, added ${window.timeAgo(k.createdAt)}`),
+        button('Remove', () => run('revoke', { key: k.id })))))) : null,
+      server?.activity.length ? el('div', {}, el('h3', {}, 'Recent calls'), el('ul', { className: 'ms-list' }, server.activity.map(e => el('li', { className: e.kind === 'agent_call' ? '' : 'gp-bad' },
+        el('span', {}, activityText(e), el('small', {}, `${{ agent_call: 'Used', blocked: 'Refused', failed_call: 'Failed' }[e.kind]} ${window.timeAgo(e.at)}`)))))) : null,
+    ].filter(Boolean));
+  }
+
+  const GROUPS = [['read', 'Only looks'], ['change', 'Adds or changes'], ['delete', 'Deletes']];
+  function setCalls(toolkit, calls, allowed) {
+    const risky = allowed && calls.filter(t => t.kind === 'delete');
+    if (risky?.length && !confirm(`Allow agents to delete things in ${nameOf(toolkit)}? This turns on: ${risky.slice(0, 5).map(t => callName(t, toolkit)).join(', ')}${risky.length > 5 ? ` and ${risky.length - 5} more` : ''}.`)) return drawServer();
+    return run('allow', { toolkit, tools: calls.map(t => t.slug), allowed });
+  }
+  function callRow(t, toolkit) {
+    return el('li', { className: t.allowed ? 'ms-call yes' : 'ms-call' },
+      el('button', { type: 'button', role: 'switch', 'aria-checked': String(t.allowed), title: t.description, onclick: () => setCalls(toolkit, [t], !t.allowed) },
+        el('i', { 'aria-hidden': 'true' }), el('span', {}, callName(t, toolkit)), el('small', {}, t.allowed ? 'Allowed' : 'Not allowed')));
+  }
+  function appCard({ toolkit, tools, error }) {
+    const card = el('section', { className: 'ms-app', 'aria-label': nameOf(toolkit) }), logo = el('span', { className: 'gp-icon' });
+    logo.innerHTML = window.workflowLogoHtml(toolkit, nameOf(toolkit)); // the old page's own helper, which escapes
+    const on = (tools ?? []).filter(t => t.allowed), all = open.has(toolkit);
+    card.dataset.app = toolkit;
+    card.classList.toggle('live', on.length > 0 && !server?.paused);
+    card.append(el('header', {}, logo, el('div', {}, el('h3', {}, nameOf(toolkit)), el('span', {}, tools ? `${on.length} of ${tools.length} calls allowed` : 'Connected'))));
+    if (!tools) { card.append(el('p', {}, error || (server && !server.appsReady ? 'Its calls appear once the MCP server has its Composio key. Agents cannot use this app yet.' : 'Its calls are not loaded. Agents cannot use this app yet.'))); return card; }
+    const reads = tools.filter(t => t.kind === 'read');
+    card.append(el('div', { className: 'ra-row' }, reads.some(t => !t.allowed) && button(`Allow all ${reads.length} that only look`, () => setCalls(toolkit, reads, true)),
+      on.length ? button('Block all', () => setCalls(toolkit, on, false)) : null));
+    const find = (filters.get(toolkit) ?? '').toLowerCase();
+    if (all && tools.length > 12) {
+      const search = el('input', { type: 'search', placeholder: `Find a ${nameOf(toolkit)} call`, 'aria-label': `Find a ${nameOf(toolkit)} call`, value: filters.get(toolkit) ?? '' });
+      search.oninput = () => { filters.set(toolkit, search.value); drawServer(); const again = apps.querySelector(`[data-app="${CSS.escape(toolkit)}"] input`); again?.focus(); again?.setSelectionRange(again.value.length, again.value.length); };
+      card.append(search);
+    }
+    for (const [kind, title] of GROUPS) {
+      const mine = tools.filter(t => t.kind === kind && (!all || !find || `${callName(t, toolkit)} ${t.slug}`.toLowerCase().includes(find))).sort((a, b) => b.allowed - a.allowed);
+      // Closed cards still show everything that is allowed.
+      const shown = all ? mine : mine.slice(0, Math.max(3, mine.filter(t => t.allowed).length));
+      if (shown.length) card.append(el('h4', {}, `${title} · ${mine.filter(t => t.allowed).length} of ${mine.length} allowed`), el('ul', { className: 'ms-calls' }, shown.map(t => callRow(t, toolkit))));
+    }
+    if (tools.length > 9) card.append(button(all ? 'Show fewer' : `Show all ${tools.length} calls`, () => { if (all) open.delete(toolkit); else open.add(toolkit); drawServer(); }));
+    return card;
+  }
+  // The one control that is always there. Everything on the paper itself is something really connected.
+  const toolName = el('input', { placeholder: 'Tool name', 'aria-label': 'Name of the tool to connect' });
+  const connect = button('Connect', async () => {
+    const meta = toolName.value.trim() && window.toolMeta(toolName.value.trim());
+    if (!meta) return toolName.focus();
+    if (meta.slug === 'twilio') { problem.textContent = 'Twilio cannot be added to the MCP server yet.'; return; }
+    problem.textContent = '';
+    return window.startComposioConnect(meta, connect);
+  }, true);
+  toolName.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); connect.click(); } });
+  const connectForm = el('div', { className: 'ms-connect', hidden: true }, toolName, connect);
+  const opener = button('Connect a tool', () => { opener.hidden = true; connectForm.hidden = false; toolName.focus(); });
+  const problem = el('p', { className: 'gp-bad', role: 'alert' });
+  board.before(el('div', { className: 'ms-bar' }, opener, connectForm, problem));
+  function wire() {
+    const box = sheet.getBoundingClientRect(), from = hub.getBoundingClientRect(), wide = sheet.offsetWidth >= 560;
+    wires.replaceChildren(...(wide ? [...apps.querySelectorAll('.ms-app')] : []).map(card => {
+      const to = card.getBoundingClientRect(), path = document.createElementNS(SVG, 'path');
+      const x1 = from.right - box.left, y1 = from.top - box.top + 40, x2 = to.left - box.left, y2 = to.top - box.top + 40;
+      path.setAttribute('d', `M${x1} ${y1}H${x1 + 20}V${y2}H${x2}`);
+      path.setAttribute('class', card.classList.contains('live') ? 'live' : '');
+      return path;
+    }));
+  }
+  async function joined(toolkit) {
+    const card = apps.querySelector(`[data-app="${CSS.escape(toolkit)}"]`);
+    if (!card || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    card.classList.add('new');
+    card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const box = sheet.getBoundingClientRect(), at = card.getBoundingClientRect();
+    says.textContent = `Added ${nameOf(toolkit)}. Choose what to allow`;
+    rose.hidden = false;
+    rose.classList.add('flip');
+    rose.style.transform = `translate(${at.right - box.left - 40}px,${at.top - box.top - 16}px)`;
+    await wait(4000);
+    rose.hidden = true;
+  }
+  function drawServer() {
+    if (mode !== 'work') return;
+    const known = drawServer.known;
+    // When the server cannot answer, the connected apps are still drawn, with nothing claimed about their calls.
+    const list = server ? server.apps : connectedConnections.map(toolkit => ({ toolkit, tools: null }));
+    // Nothing connected: blank paper.
+    hub.hidden = !list.length && !server?.keys.length;
+    drawHub();
+    apps.replaceChildren(...list.map(appCard));
+    wire();
+    if (!loaded) return;
+    const fresh = known && list.find(a => !known.has(a.toolkit));
+    drawServer.known = new Set(list.map(a => a.toolkit));
+    if (fresh) joined(fresh.toolkit);
+  }
+  new ResizeObserver(wire).observe(sheet);
+  board.addEventListener('scroll', wire, { passive: true });
+
+  function setMode(value) {
+    mode = value;
+    right.classList.toggle('ws-on', mode === 'work');
+    workButton.classList.toggle('on', mode === 'work');
+    widgetButton.classList.toggle('on', mode !== 'work');
+    if (mode === 'work') { drawServer(); draw().catch(failed); }
+  }
+  const failed = error => { trouble = error.message; loaded = true; drawServer(); };
+  async function draw() {
+    view = await api('state');
+    server = await api('server');
+    trouble = ''; loaded = true;
+    drawServer();
+  }
+  const settings = (change = {}) => {
+    const p = view.business.policy, a = p.actions;
+    return { paused: p.paused, quote: a.quote_request.enabled, booking: a.booking_request.enabled, callback: a.callback_request.enabled,
+      maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', perDay: a.booking_request.perDay ?? '', ...change };
+  };
+  const publish = () => api('publish');
+  async function testRun() {
+    const made = await api('test', { type: 'quote_request' });
+    view = await api('state');
+    const request = view.requests.find(r => r.id === made.request_id) ?? view.requests[0];
+    note = request.offer ? `Test done: an offer of $${request.offer.terms.amount} went out. It is in the Requests tab.` : 'Test done: the request is waiting for you in the Requests tab.';
+  }
+
+  // ---- Builder chat: request rules in plain words ----
+  // Anything that is not about customer agents goes to the builder exactly as before.
+  const ABOUT = /\b(quot(e|es|ing)|bookings?|call ?backs?|requests?|agents?|chatgpt|claude|other business(es)?|waiting on me|(un)?pause|resume|allow|block|let|permissions?|access|tools?|mcp|server|read|send|delete|gmail|calendar|slack|sheets?)\b/i;
+  const builder = window.runRoseLlm;
+  let following = false;
+  const LABEL = { quote: 'Accept quotes', booking: 'Accept bookings', callback: 'Accept callbacks', paused: 'Pause everything', maxAmount: 'Send listed prices up to', perDay: 'Most bookings a day' };
+  const shownValue = (key, value) => (typeof value === 'boolean' ? (value ? 'on' : 'off') : value === '' ? (key === 'maxAmount' ? 'you decide each one' : 'no limit') : key === 'maxAmount' ? `$${value}` : value);
+  function offer(said) {
+    const access = said.access ?? [];
+    if (!said.change && !said.step && !access.length) return;
+    const wait = setInterval(() => {
+      const bubble = [...document.querySelectorAll('#messages .turn.assistant .bubble')].at(-1);
+      if (!bubble || bubble.classList.contains('thinking') || bubble.classList.contains('typing') || !bubble.textContent.trim()) return;
+      clearInterval(wait);
+      const box = el('div', { className: 'builder-approval ra-offer' });
+      const finish = text => box.replaceChildren(el('small', { role: 'status' }, text));
+      const go = (label, work, done) => button(label, async () => {
+        box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+        try { await work(); finish(done()); } catch (error) { finish(`Not done: ${error.message}`); }
+        await draw().catch(failed);
+      }, true);
+      const parts = [];
+      if (access.length) parts.push(el('ul', {}, access.map(a => el('li', {}, `${nameOf(a.toolkit)}: ${a.allowed ? 'allow' : 'block'} ${a.tools.map(t => words(t.toLowerCase().replace(`${a.toolkit}_`, ''))).join(', ')}`))));
+      if (said.change) parts.push(el('ul', {}, Object.entries(said.change).map(([key, value]) => el('li', {}, `${LABEL[key]}: ${shownValue(key, value)}`))));
+      const row = el('div', { className: 'ra-row' });
+      if (access.length) row.append(go('Apply', async () => { for (const a of access) server = await api('allow', a); drawServer(); }, () => 'Applied. It is in effect now.'));
+      else if (said.change) row.append(go('Apply', async () => { view = await api('state'); await api('rules', settings(said.change)); }, () => (view.business.published ? 'Applied. It is in effect now.' : 'Saved. Publish when you want customers\' agents to see it.')));
+      else if (said.step === 'publish') row.append(go('Publish', publish, () => 'Published.'));
+      else row.append(go('Run a test', testRun, () => note));
+      row.append(button('Not now', () => box.remove()));
+      box.append(...parts, row);
+      bubble.append(box);
+      box.scrollIntoView({ block: 'nearest' });
+    }, 120);
+    setTimeout(() => clearInterval(wait), 30_000);
+  }
+  if (typeof builder === 'function') window.runRoseLlm = async (command, options = {}) => {
+    const attached = typeof pendingDocuments !== 'undefined' && pendingDocuments.length;
+    if (view?.ai && !options.approvedPlan && !attached && (following || ABOUT.test(command))) {
+      const history = typeof chatHistory === 'undefined' ? [] : chatHistory.slice(0, -1).slice(-6);
+      const said = await api('command', { message: command, history }).catch(() => ({ mine: false }));
+      following = said.mine;
+      
+      if (said.mine) { offer(said); return said.reply; }
+    }
+    return builder(command, options);
+  };
+
+  // Start once the old page has accepted the sign-in.
+  const begin = () => {
+    if (started || !document.body.classList.contains('account-validated') || !building()) return;
+    started = true;
+    setMode('work');
+    // The old page adds to its list when the AI answers or the account loads.
+    setInterval(() => { if (mode !== 'work') return; if (view?.ai && server) input.placeholder = 'Tell Rose what agents may do…'; const now = connectedConnections.join(); if (now !== linked) { linked = now; draw().catch(failed); } }, 700);
+  };
+  new MutationObserver(begin).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  // Shows new calls from agents while the page is open.
+  setInterval(() => { if (started && !document.hidden && building() && mode === 'work') { if (!hub.contains(document.activeElement) && !apps.contains(document.activeElement)) draw().catch(failed); } }, 45_000);
+  nav.addEventListener('click', () => setTimeout(() => { if (building() && mode === 'work') draw().catch(failed); }));
+  begin();
+})();
