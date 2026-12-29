@@ -13,7 +13,13 @@
     const res = await fetch(`${SERVICE}/agent-api/${op}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token()}` }, body: JSON.stringify(body) })
       .catch(() => { throw new Error('Could not reach your MCP servers. Check your connection and refresh.'); });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) { location.replace('../login.html?next=workground/v2.html'); throw new Error('Sign in again'); }
+    // A sign-in that no longer works is cleared first, as the old page does; otherwise the sign-in page sends you straight back here, forever.
+    if (res.status === 401) {
+      localStorage.removeItem('wildroseDashboardToken');
+      localStorage.removeItem('roseDashboardToken');
+      location.replace('../login.html?next=workground/v2.html');
+      throw new Error('Sign in again');
+    }
     if (!res.ok) throw new Error(data.error || 'Something went wrong');
     return data;
   };
@@ -41,6 +47,7 @@
         el('div', {}, el('dt', {}, 'Agents'), el('dd', {}, String(s.keys)))),
       el('p', { className: 'sv-meta' }, s.lastCall ? `Last used ${ago(s.lastCall)}` : 'Not used yet',
         s.waiting ? ` · ${plural(s.waiting, 'request')} waiting` : ''),
+      s.approvals ? el('p', { className: 'sv-wait' }, `${plural(s.approvals, 'call')} waiting for your approval`) : null,
       el('span', { className: 'sv-open' }, 'Open →'));
   }
   function addCard() {

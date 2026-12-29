@@ -289,16 +289,33 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     annotations: { readOnlyHint: !['send_request', 'respond'].includes(name) } }));
 
   // ---- the business's connected apps ----
-  // Nothing is allowed until the owner allows it, by name. Calls an app adds later start as not allowed.
+  // Every call has one of three settings: allow, ask (the owner approves each use) or block.
+  // Nothing is allowed or asked until the owner says so, by name. Calls an app adds later start as blocked.
+  const MODES = ['allow', 'ask', 'block'];
   const allowedIn = (b, toolkit) => (b.apps?.connected.includes(toolkit) ? b.apps.allowed[toolkit] ?? [] : []);
+  const askedIn = (b, toolkit) => (b.apps?.connected.includes(toolkit) ? b.apps.ask?.[toolkit] ?? [] : []);
+  const modeOf = (b, toolkit, slug) => (allowedIn(b, toolkit).includes(slug) ? 'allow' : askedIn(b, toolkit).includes(slug) ? 'ask' : 'block');
+  // The gatekeeper. Every agent call to an app is decided here and nowhere else; anything unclear is refused.
+  function decide(b, caller, slug) {
+    if (!caller?.apps) return { mode: 'block', why: 'not_allowed' };
+    const toolkit = b.apps?.connected.find(k => modeOf(b, k, slug) !== 'block');
+    if (!toolkit) return { mode: 'block', why: 'not_allowed' };
+    if (b.policy.paused) return { mode: 'block', why: 'paused', toolkit };
+    return { mode: modeOf(b, toolkit, slug), toolkit };
+  }
+  const CHECK = { name: 'check_approval', description: 'See whether the business owner approved a call that was waiting for approval, and get its result once it has run.',
+    inputSchema: { type: 'object', properties: { approval_id: { type: 'string' } }, required: ['approval_id'] }, annotations: { readOnlyHint: true } };
   async function appTools(b) {
     if (!tools || !b.apps) return [];
-    const lists = await Promise.all(b.apps.connected.filter(k => allowedIn(b, k).length).map(async toolkit => {
-      try { return (await tools.catalog(toolkit)).filter(t => allowedIn(b, toolkit).includes(t.slug)); }
+    const offered = (k, slug) => modeOf(b, k, slug) !== 'block';
+    const lists = await Promise.all(b.apps.connected.filter(k => allowedIn(b, k).length || askedIn(b, k).length).map(async toolkit => {
+      try { return (await tools.catalog(toolkit)).filter(t => offered(toolkit, t.slug)).map(t => ({ ...t, mode: modeOf(b, toolkit, t.slug) })); }
       catch (error) { log(b.id, 'failed_call', `${toolkit}: ${error.message}`); return []; }
     }));
-    return lists.flat().map(t => ({ name: t.slug, description: t.description, inputSchema: { ...t.input, type: 'object' },
-      annotations: { title: t.name, readOnlyHint: t.kind === 'read', destructiveHint: t.kind === 'delete' } }));
+    const list = lists.flat().map(t => ({ name: t.slug,
+      description: t.mode === 'ask' ? `${t.description} The business owner approves each use of this call: it returns an approval_id first; check it with check_approval.` : t.description,
+      inputSchema: { ...t.input, type: 'object' }, annotations: { title: t.name, readOnlyHint: t.kind === 'read', destructiveHint: t.kind === 'delete' } }));
+    return list.length && b.apps.connected.some(k => askedIn(b, k).length) ? [...list, CHECK] : list;
   }
   // Only keys the owner made for the business's own agents reach its apps. A customer's agent never does, key or not.
   const toolList = async (business, caller) => {
@@ -308,17 +325,9 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     return b && !b.policy.paused ? appTools(b) : [];
   };
   const appCalls = new Map();
-  async function callApp(business, caller, slug, args) {
-    // Read fresh: a permission taken away a moment ago must already count.
-    const b = repo.get('businesses', business.id);
-    const toolkit = b.apps?.connected.find(k => allowedIn(b, k).includes(slug));
-    if (!toolkit) fail(403, 'not_allowed', 'The business has not allowed that tool');
-    if (b.policy.paused) fail(403, 'paused', 'This business has paused its server');
+  const APPROVAL_TTL = 60 * 60 * 1000;
+  async function runApp(b, toolkit, slug, args) {
     if (!tools) fail(503, 'unavailable', 'Connected apps are not available right now');
-    if (JSON.stringify(args).length > 50_000) fail(400, 'invalid', 'Too much input');
-    const recent = (appCalls.get(caller.keyId) ?? []).filter(at => clock() - at < 60_000);
-    if (recent.length >= 30) fail(429, 'rate_limited', 'Too many calls. Wait a minute.');
-    appCalls.set(caller.keyId, [...recent, clock()]);
     let out;
     try { out = await tools.run({ userId: b.apps.userId, toolkit, slug, args }); }
     catch (error) { fail(502, 'app_failed', error.message); }
@@ -326,13 +335,43 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     const text = JSON.stringify(out.data ?? null);
     return text.length > 200_000 ? { truncated: true, text: text.slice(0, 200_000) } : { data: out.data ?? null };
   }
+  // A waiting call that nobody answered in time is refused, never run late.
+  const freshApproval = a => (a.state === 'waiting' && clock() > a.expiresAt ? { ...a, state: 'expired' } : a);
+  const approvalsFor = id => repo.all('approvals').map(([, a]) => freshApproval(a)).filter(a => a.business === id).sort((x, y) => y.createdAt - x.createdAt);
+  async function callApp(business, caller, slug, args) {
+    // Read fresh: a permission taken away a moment ago must already count.
+    const b = repo.get('businesses', business.id);
+    const { mode, toolkit, why } = decide(b, caller, slug);
+    if (why === 'paused') fail(403, 'paused', 'This business has paused its server');
+    if (mode === 'block') fail(403, 'not_allowed', 'The business has not allowed that tool');
+    if (JSON.stringify(args).length > 50_000) fail(400, 'invalid', 'Too much input');
+    const recent = (appCalls.get(caller.keyId) ?? []).filter(at => clock() - at < 60_000);
+    if (recent.length >= 30) fail(429, 'rate_limited', 'Too many calls. Wait a minute.');
+    appCalls.set(caller.keyId, [...recent, clock()]);
+    if (mode === 'allow') return { result: await runApp(b, toolkit, slug, args), kind: 'agent_call' };
+    // Ask: keep the exact call. The owner approves this call, and this call is what runs; the agent cannot change it afterwards.
+    if (approvalsFor(b.id).filter(a => a.state === 'waiting' && a.keyId === caller.keyId).length >= 20) fail(429, 'rate_limited', 'Too many calls are already waiting for the owner');
+    const approval = { id: uid('apr'), business: b.id, keyId: caller.keyId, toolkit, slug, args, state: 'waiting', createdAt: clock(), expiresAt: clock() + APPROVAL_TTL };
+    repo.put('approvals', approval.id, approval);
+    return { kind: 'held', result: { status: 'waiting_for_owner', approval_id: approval.id,
+      message: 'The business owner must approve this call before it runs. Tell your user it is waiting, and check it later with check_approval. It is refused if not approved within an hour.' } };
+  }
+  function checkApproval(b, caller, id) {
+    const found = repo.get('approvals', clean(id, 80));
+    // A key only ever sees its own waiting calls.
+    if (!found || found.business !== b.id || found.keyId !== caller.keyId) fail(404, 'not_found', 'No such approval');
+    const a = freshApproval(found);
+    const said = { waiting: 'Still waiting for the owner.', denied: 'The owner said no. Do not try this call again without asking your user.', expired: 'Nobody approved it in time, so it did not run.', done: 'Approved and run.', failed: 'Approved, but the app refused it.' }[a.state];
+    return { approval_id: a.id, status: a.state, message: said, ...(a.state === 'done' ? { result: a.result } : {}), ...(a.state === 'failed' ? { error: a.error } : {}) };
+  }
 
   async function callTool(b, caller, name, args = {}) {
     try {
       if (caller.apps) {
+        if (name === CHECK.name) return { ok: true, result: checkApproval(b, caller, args?.approval_id) };
         if (!/^[A-Za-z0-9_-]{1,120}$/.test(name ?? '')) fail(404, 'not_found', 'Unknown tool');
-        const result = await callApp(b, caller, name, args && typeof args === 'object' && !Array.isArray(args) ? args : {});
-        log(b.id, 'agent_call', name);
+        const { result, kind } = await callApp(b, caller, name, args && typeof args === 'object' && !Array.isArray(args) ? args : {});
+        log(b.id, kind, name);
         return { ok: true, result };
       }
       const tool = Object.hasOwn(TOOLS, name) ? TOOLS[name] : fail(404, 'not_found', 'Unknown tool');
@@ -363,14 +402,14 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     setApps(who, id, { userId, connected }) {
       const b = owned(who, id);
       const same = b.apps?.userId === userId;
-      const allowed = Object.fromEntries(Object.entries(same ? b.apps.allowed : {}).filter(([toolkit]) => connected.includes(toolkit)));
-      const next = { userId, connected, allowed };
+      const keep = list => Object.fromEntries(Object.entries(same ? list ?? {} : {}).filter(([toolkit]) => connected.includes(toolkit)));
+      const next = { userId, connected, allowed: keep(b.apps?.allowed), ...(b.apps?.ask || !same ? { ask: keep(b.apps?.ask) } : {}) };
       if (JSON.stringify(next) !== JSON.stringify(b.apps)) save({ ...b, apps: next });
     },
     async apps(who, id) {
       const b = owned(who, id);
       return Promise.all((b.apps?.connected ?? []).map(async toolkit => {
-        try { return { toolkit, tools: tools ? (await tools.catalog(toolkit)).map(({ input, ...t }) => ({ ...t, description: t.description.slice(0, 200), allowed: allowedIn(b, toolkit).includes(t.slug) })) : null }; }
+        try { return { toolkit, tools: tools ? (await tools.catalog(toolkit)).map(({ input, ...t }) => ({ ...t, description: t.description.slice(0, 200), allowed: allowedIn(b, toolkit).includes(t.slug), mode: modeOf(b, toolkit, t.slug) })) : null }; }
         catch (error) { return { toolkit, tools: null, error: error.message }; }
       }));
     },
@@ -379,18 +418,61 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       save({ ...b, policy: { ...b.policy, paused } });
       log(id, 'audit', paused ? 'server paused' : 'server resumed');
     },
-    async allowTools(who, id, { toolkit, slugs, allowed }) {
+    // The old two-way switch: allowed, or blocked.
+    allowTools(who, id, { toolkit, slugs, allowed }) {
+      if (typeof allowed !== 'boolean') fail(400, 'invalid', 'Pick at least one tool call');
+      return this.setModes(who, id, { toolkit, slugs, mode: allowed ? 'allow' : 'block' });
+    },
+    async setModes(who, id, { toolkit, slugs, mode }) {
       owned(who, id);
-      if (!Array.isArray(slugs) || !slugs.length || slugs.length > 2500 || typeof allowed !== 'boolean') fail(400, 'invalid', 'Pick at least one tool call');
-      // Taking permission away must work even when the app service is down.
-      const real = allowed ? new Set((await (tools ?? fail(503, 'unavailable', 'Connected apps are not available right now')).catalog(toolkit)).map(t => t.slug)) : null;
+      if (!Array.isArray(slugs) || !slugs.length || slugs.length > 2500 || !MODES.includes(mode)) fail(400, 'invalid', 'Pick at least one tool call');
+      // Blocking must work even when the app service is down.
+      const real = mode !== 'block' ? new Set((await (tools ?? fail(503, 'unavailable', 'Connected apps are not available right now')).catalog(toolkit)).map(t => t.slug)) : null;
       const b = owned(who, id);
       if (!b.apps?.connected.includes(toolkit)) fail(404, 'not_found', 'That app is not connected');
-      if (allowed && !slugs.every(s => real.has(s))) fail(400, 'invalid', 'That app has no such tool call');
-      const now = new Set(allowedIn(b, toolkit));
-      for (const slug of slugs) if (allowed) now.add(slug); else now.delete(slug);
-      save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...now] } } });
-      log(id, 'audit', `${allowed ? 'allowed' : 'blocked'} ${slugs.length === 1 ? slugs[0] : `${slugs.length} ${toolkit} calls`}`);
+      if (real && !slugs.every(s => real.has(s))) fail(400, 'invalid', 'That app has no such tool call');
+      const allow = new Set(allowedIn(b, toolkit)), ask = new Set(askedIn(b, toolkit));
+      for (const slug of slugs) {
+        allow.delete(slug); ask.delete(slug);
+        if (mode === 'allow') allow.add(slug); else if (mode === 'ask') ask.add(slug);
+      }
+      save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...allow] }, ask: { ...(b.apps.ask ?? {}), [toolkit]: [...ask] } } });
+      log(id, 'audit', `${{ allow: 'allowed', ask: 'set to ask first', block: 'blocked' }[mode]} ${slugs.length === 1 ? slugs[0] : `${slugs.length} ${toolkit} calls`}`);
+    },
+    // What is waiting for the owner, newest first, with recent answers below.
+    approvals(who, id) {
+      owned(who, id);
+      return approvalsFor(id).slice(0, 50).map(({ result, ...a }) => a);
+    },
+    async answerApproval(who, id, { approvalId, approve }) {
+      const b = owned(who, id);
+      const found = repo.get('approvals', clean(approvalId, 80));
+      if (!found || found.business !== b.id) fail(404, 'not_found', 'No such approval');
+      const a = freshApproval(found);
+      if (a.state !== 'waiting') fail(409, 'conflict', a.state === 'expired' ? 'That call waited too long and was refused' : 'That call was already answered');
+      if (approve !== true) {
+        repo.put('approvals', a.id, { ...a, state: 'denied', answeredAt: clock() });
+        log(id, 'blocked', `${a.slug}: the owner said no`, { code: 'denied' });
+        return { state: 'denied' };
+      }
+      // The rules may have changed since the call was made. It still has to pass the gatekeeper now.
+      const now = decide(b, { apps: true }, a.slug);
+      const key = repo.get('keys', a.keyId);
+      if (!key || key.revoked) fail(409, 'conflict', 'That agent was removed, so the call cannot run');
+      if (now.why === 'paused') fail(409, 'conflict', 'The server is paused. Resume it first');
+      if (now.mode === 'block' || now.toolkit !== a.toolkit) fail(409, 'conflict', 'That call is blocked now. Set it to ask or allow first');
+      repo.put('approvals', a.id, { ...a, state: 'running', answeredAt: clock() });
+      try {
+        const result = await runApp(b, a.toolkit, a.slug, a.args);
+        repo.put('approvals', a.id, { ...a, state: 'done', answeredAt: clock(), result });
+        log(id, 'agent_call', `${a.slug}: approved by the owner`);
+        return { state: 'done' };
+      } catch (error) {
+        if (!error.code) throw error;
+        repo.put('approvals', a.id, { ...a, state: 'failed', answeredAt: clock(), error: error.message });
+        log(id, 'failed_call', `${a.slug}: ${error.message}`, { code: error.code });
+        return { state: 'failed', error: error.message };
+      }
     },
 
     listBusinesses: who => businessesFor(who).map(summary).map(({ billing, used, ...rest }) => (who.role === 'client' ? rest : { ...rest, billing, used })),

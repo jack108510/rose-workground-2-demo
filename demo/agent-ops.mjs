@@ -20,7 +20,9 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
   const listing = (who, b) => {
     const d = core.detail(who, b.id), connected = d.apps?.connected ?? [];
     const allowed = Object.entries(d.apps?.allowed ?? {}).filter(([toolkit]) => connected.includes(toolkit)).flatMap(([, calls]) => calls).length;
-    return { id: b.id, name: b.name, status: b.status, waiting: b.waiting, endpoint: d.endpoint, paused: d.policy.paused, apps: connected.length, allowed,
+    const asked = Object.entries(d.apps?.ask ?? {}).filter(([toolkit]) => connected.includes(toolkit)).flatMap(([, calls]) => calls).length;
+    const approvals = core.approvals(who, b.id).filter(x => x.state === 'waiting').length;
+    return { id: b.id, name: b.name, status: b.status, waiting: b.waiting, asked, approvals, endpoint: d.endpoint, paused: d.policy.paused, apps: connected.length, allowed,
       keys: d.keys.length, lastCall: d.health.lastAgentCall };
   };
   return async function operation(op, token, body) {
@@ -60,7 +62,8 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     const server = async () => {
       const b = core.detail(who, id);
       return { appsReady, suggests: ai?.recommend ? (ai.saved ? 'saved' : 'live') : '', name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, apps: await core.apps(who, id), keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
-        activity: b.log.filter(e => ['agent_call', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
+        approvals: core.approvals(who, id).slice(0, 20).map(a => ({ id: a.id, toolkit: a.toolkit, slug: a.slug, args: a.args, state: a.state, createdAt: a.createdAt, expiresAt: a.expiresAt, error: a.error })),
+        activity: b.log.filter(e => ['agent_call', 'held', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
     };
     if (op === 'server') {
       const { connections = [] } = await oldCall('rose-connections', token, 'GET');
@@ -71,6 +74,10 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       return server();
     }
     if (op === 'allow') { await core.allowTools(who, id, { toolkit: body.toolkit, slugs: body.tools, allowed: body.allowed }); return server(); }
+    // Light enough for the page to ask every few seconds: only what is waiting and recent answers.
+    if (op === 'approvals') return { approvals: core.approvals(who, id).slice(0, 20).map(a => ({ id: a.id, toolkit: a.toolkit, slug: a.slug, args: a.args, state: a.state, createdAt: a.createdAt, expiresAt: a.expiresAt, error: a.error })) };
+    if (op === 'mode') { await core.setModes(who, id, { toolkit: body.toolkit, slugs: body.tools, mode: body.mode }); return server(); }
+    if (op === 'answer') { const out = await core.answerApproval(who, id, { approvalId: body.approval, approve: body.approve === true }); return { ...(await server()), answered: out }; }
     if (op === 'recommend') {
       const app = (await core.apps(who, id)).find(a => a.toolkit === body.toolkit);
       if (!ai?.recommend || !app?.tools) throw Object.assign(new Error('Suggestions are not available for this tool right now'), { status: 409 });
