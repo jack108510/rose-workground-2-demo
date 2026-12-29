@@ -19,7 +19,14 @@ const words = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, ' ').tri
 // Refusals by the rules are "blocked"; everything else that goes wrong is a failed call.
 const BLOCKED = new Set(['action_disabled', 'paused', 'not_allowed', 'agent_limit', 'unauthorized', 'rate_limited', 'full']);
 
-export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
+// The amount in a price line, when it is one flat price. "From $90" or "$90 per hour" is not a quote.
+export function flatPrice(text) {
+  const amounts = String(text).match(/\$\s?[\d,]+(?:\.\d{1,2})?/g) ?? [];
+  if (amounts.length !== 1 || /\b(from|starts?|starting|per|hourly|hour|hr|each|minimum|min|up to|about|around|approx\w*|plus|between|to|extra|off|deposit|fee)\b|[+/%~]|\$\s?[\d,.]+\s*[-–]/i.test(text)) return null;
+  return Number(amounts[0].replace(/[$,\s]/g, ''));
+}
+
+export function createCore({ repo, io, ai = null, tools = null, clock = Date.now, baseUrl = '' }) {
   const stamp = () => new Date(clock()).toISOString();
   const pending = new Set();
   const background = promise => { pending.add(promise); promise.catch(error => console.error(error)).finally(() => pending.delete(promise)); };
@@ -144,6 +151,28 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
     }
     return null;
   }
+  // When the wording differs from the price list, the AI picks which listed price fits. The amount still comes from the list,
+  // and the limit is checked again when the offer is made.
+  async function aiDecision(b, requestId) {
+    const request = repo.get('requests', requestId);
+    if (!ai || request?.type !== 'quote_request') return;
+    const prices = b.published?.knowledge ?? b.knowledge;
+    const listed = prices.filter(f => f.kind === 'price' && flatPrice(f.text) !== null);
+    if (!listed.length) return;
+    // Who the customer is stays here; only the job is sent.
+    const { contact, contact_consent, ...job } = request.details;
+    const answers = request.events.filter(e => e.action === 'provide_info' && e.message).map(e => e.message);
+    let match;
+    try { match = await ai.matchPrice(b, listed, { ...job, ...(answers.length ? { answers } : {}) }); }
+    catch (error) { return log(b.id, 'audit', `AI could not help, left for the business: ${error.message}`); }
+    // Rules, prices and the request may have changed while it was thinking.
+    const now = repo.get('businesses', b.id);
+    if (now.lane !== 'hosted' || now.policy.paused || !now.policy.actions.quote_request.agentMayDecide) return;
+    const fact = match?.id && (now.published?.knowledge ?? now.knowledge).find(f => f.id === match.id);
+    if (fact) return decideAsAgent(b.id, requestId, { decision: 'approve', terms: { amount: flatPrice(fact.text), note: `Listed price: ${fact.text}` } });
+    if (match?.question && !request.events.some(e => e.action === 'ask_info')) return decideAsAgent(b.id, requestId, { decision: 'ask_info', message: match.question });
+    log(b.id, 'audit', 'Left for the business (no listed price clearly fits)');
+  }
   function decideAsAgent(businessId, requestId, answer) {
     const b = repo.get('businesses', businessId);
     const request = repo.get('requests', requestId);
@@ -157,16 +186,18 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
       background(deliver(businessId, 'webhook', notify(b, 'request.updated', next)));
     } catch (error) { log(businessId, 'blocked', `agent ${answer.decision}: ${error.message}`, { code: error.code }); }
   }
-  function route(b, request) {
-    background(deliver(b.id, 'webhook', notify(b, 'request.created', request)));
+  async function route(b, request, created = true) {
+    if (created) background(deliver(b.id, 'webhook', notify(b, 'request.created', request)));
     if (b.lane === 'workflow') {
       background(deliver(b.id, 'workflow', notify(b, 'request.decide', request)).then(result => {
         let answer; try { answer = JSON.parse(result?.body); } catch { return; }
         decideAsAgent(b.id, request.id, answer);
       }));
     } else if (b.lane === 'hosted') {
+      if (!b.policy.actions[request.type].agentMayDecide) return;
       const answer = hostedDecision(b, request);
-      if (answer && b.policy.actions[request.type].agentMayDecide) decideAsAgent(b.id, request.id, answer);
+      if (answer) decideAsAgent(b.id, request.id, answer);
+      else await aiDecision(b, request.id);
     }
   }
 
@@ -200,10 +231,16 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
       verification: badge(b, p), paused: b.policy.paused,
       actions: Object.entries(REQUEST_TYPES).filter(([type]) => b.policy.actions[type].enabled && !b.policy.paused)
         .map(([type, t]) => ({ type, needs: [...t.facts, ...(type === 'booking_request' && b.policy.actions[type].perDay !== undefined ? ['date'] : []), 'contact {name, email or phone}', 'contact_consent: true'] })) }) },
-    ask: { description: 'Ask about services, prices, hours, area or policies. Returns only facts the business published.', input: { question: 'string' }, run: ({ b, p, args }) => {
+    ask: { description: 'Ask about services, prices, hours, area or policies. Uses only facts the business published.', input: { question: 'string' }, run: async ({ b, p, args }) => {
       const question = clean(args.question, 500);
       if (!question) fail(400, 'invalid', 'Missing: question');
       const facts = p.knowledge.filter(f => f.kind !== 'never_promise' && b.policy.answers[f.kind]);
+      if (ai && facts.length) {
+        try {
+          const said = await ai.answer(b, facts, question);
+          if (said) return { answered: true, answer: said.answer, facts: facts.filter(f => said.ids.includes(f.id)).map(f => ({ fact: f.text, kind: f.kind, source: f.source, last_updated: f.updatedAt })) };
+        } catch (error) { log(b.id, 'audit', `AI could not answer, used matching: ${error.message}`); }
+      }
       // Each fact is matched with its kind in front, so "what are your prices" finds price lines.
       const found = publishedBusinessFacts({ publishedConfig: { status: 'published', publishedAt: p.publishedAt ?? stamp(),
         context: facts.map(f => ({ id: f.id, text: `${KINDS[f.kind]}: ${f.text}`, reviewedAt: f.updatedAt })) } }, question, 5);
@@ -217,7 +254,7 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
         : { date: args.date, known: true, open: remaining > 0 && !b.policy.paused, remaining };
     } },
     send_request: { description: 'Send a quote, booking, callback or change request. Get get_business first for the needed details.', keyed: true,
-      input: { type: 'string', details: 'object' }, run: ({ b, caller, args }) => {
+      input: { type: 'string', details: 'object' }, run: async ({ b, caller, args }) => {
         const type = clean(args.type, 40);
         const open = settled(b).filter(r => r.keyId === caller.keyId && !FINAL.has(r.state)).length;
         if (!caller.rehearsal && open >= 20) fail(429, 'rate_limited', 'Too many open requests');
@@ -225,18 +262,20 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
         if (type === 'booking_request' && roomFor(b, request.details.date) === 0) fail(409, 'full', 'That day is full');
         repo.put('requests', request.id, request);
         log(b.id, 'audit', `customer agent sent ${type}`);
-        route(b, request);
+        await route(b, request);
         return publicRequest(repo.get('requests', request.id));
       } },
     get_request: { description: 'Check the status and current offer of a request you sent.', keyed: true, input: { request_id: 'string' },
       run: ({ b, caller, args }) => publicRequest(mine(b, caller, args.request_id)) },
     respond: { description: 'Answer as the customer: confirm, accept_counter, customer_counter, provide_info or withdraw. Confirm only after the customer agrees.', keyed: true,
-      input: { request_id: 'string', action: 'string', version: 'number', offer_id: 'string', message: 'string' }, run: ({ b, caller, args }) => {
+      input: { request_id: 'string', action: 'string', version: 'number', offer_id: 'string', message: 'string' }, run: async ({ b, caller, args }) => {
         if (!['confirm', 'accept_counter', 'customer_counter', 'provide_info', 'withdraw'].includes(args.action)) fail(403, 'not_allowed', 'A customer cannot do that');
         const next = move(b, mine(b, caller, args.request_id), { action: args.action, actor: 'customer', version: args.version, offerId: args.offer_id, message: args.message || undefined });
         log(b.id, 'audit', `customer ${args.action}`);
         background(deliver(b.id, 'webhook', notify(b, 'request.updated', next)));
-        return publicRequest(next);
+        // With the missing detail in hand, the agent gets another look at a quote.
+        if (args.action === 'provide_info' && b.lane === 'hosted') await route(b, next, false);
+        return publicRequest(repo.get('requests', next.id));
       } },
   };
   // A key can only see the requests it sent.
@@ -245,16 +284,61 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
     if (!request || request.businessId !== b.id || request.keyId !== caller.keyId) fail(404, 'not_found', 'Request not found');
     return settle(b, request);
   }
-  const toolList = () => Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description,
+  const builtIn = () => Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description,
     inputSchema: { type: 'object', properties: Object.fromEntries(Object.entries(t.input).map(([k, type]) => [k, { type }])) },
     annotations: { readOnlyHint: !['send_request', 'respond'].includes(name) } }));
 
-  function callTool(b, caller, name, args = {}) {
+  // ---- the business's connected apps ----
+  // Nothing is allowed until the owner allows it, by name. Calls an app adds later start as not allowed.
+  const allowedIn = (b, toolkit) => (b.apps?.connected.includes(toolkit) ? b.apps.allowed[toolkit] ?? [] : []);
+  async function appTools(b) {
+    if (!tools || !b.apps) return [];
+    const lists = await Promise.all(b.apps.connected.filter(k => allowedIn(b, k).length).map(async toolkit => {
+      try { return (await tools.catalog(toolkit)).filter(t => allowedIn(b, toolkit).includes(t.slug)); }
+      catch (error) { log(b.id, 'failed_call', `${toolkit}: ${error.message}`); return []; }
+    }));
+    return lists.flat().map(t => ({ name: t.slug, description: t.description, inputSchema: { ...t.input, type: 'object' },
+      annotations: { title: t.name, readOnlyHint: t.kind === 'read', destructiveHint: t.kind === 'delete' } }));
+  }
+  // Only keys the owner made for the business's own agents reach its apps. A customer's agent never does, key or not.
+  const toolList = async (business, caller) => {
+    const b = business && repo.get('businesses', business.id);
+    if (!caller?.apps) return builtIn();
+    // The business's own agents get exactly what the owner allowed, with nothing preset beside it.
+    return b && !b.policy.paused ? appTools(b) : [];
+  };
+  const appCalls = new Map();
+  async function callApp(business, caller, slug, args) {
+    // Read fresh: a permission taken away a moment ago must already count.
+    const b = repo.get('businesses', business.id);
+    const toolkit = b.apps?.connected.find(k => allowedIn(b, k).includes(slug));
+    if (!toolkit) fail(403, 'not_allowed', 'The business has not allowed that tool');
+    if (b.policy.paused) fail(403, 'paused', 'This business has paused its server');
+    if (!tools) fail(503, 'unavailable', 'Connected apps are not available right now');
+    if (JSON.stringify(args).length > 50_000) fail(400, 'invalid', 'Too much input');
+    const recent = (appCalls.get(caller.keyId) ?? []).filter(at => clock() - at < 60_000);
+    if (recent.length >= 30) fail(429, 'rate_limited', 'Too many calls. Wait a minute.');
+    appCalls.set(caller.keyId, [...recent, clock()]);
+    let out;
+    try { out = await tools.run({ userId: b.apps.userId, toolkit, slug, args }); }
+    catch (error) { fail(502, 'app_failed', error.message); }
+    if (!out.ok) fail(502, 'app_failed', out.error);
+    const text = JSON.stringify(out.data ?? null);
+    return text.length > 200_000 ? { truncated: true, text: text.slice(0, 200_000) } : { data: out.data ?? null };
+  }
+
+  async function callTool(b, caller, name, args = {}) {
     try {
+      if (caller.apps) {
+        if (!/^[A-Za-z0-9_-]{1,120}$/.test(name ?? '')) fail(404, 'not_found', 'Unknown tool');
+        const result = await callApp(b, caller, name, args && typeof args === 'object' && !Array.isArray(args) ? args : {});
+        log(b.id, 'agent_call', name);
+        return { ok: true, result };
+      }
       const tool = Object.hasOwn(TOOLS, name) ? TOOLS[name] : fail(404, 'not_found', 'Unknown tool');
       if (tool.keyed && !caller.keyId) fail(401, 'unauthorized', 'This needs an agent key');
       const p = visible(b, Boolean(caller.keyId));
-      const result = tool.run({ b, p, caller, args: args && typeof args === 'object' ? args : {} });
+      const result = await tool.run({ b, p, caller, args: args && typeof args === 'object' ? args : {} });
       log(b.id, 'agent_call', name);
       return { ok: true, result };
     } catch (error) {
@@ -271,9 +355,43 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
     async keyFor(business, secret) {
       const hash = await sha256(secret);
       const found = repo.all('keys').find(([, k]) => k.hash === hash && k.business === business.id && !k.revoked);
-      return found ? { keyId: found[0] } : null;
+      return found ? { keyId: found[0], apps: found[1].apps === true } : null;
     },
     logBlocked: (businessId, text, code) => log(businessId, 'blocked', text, { code }),
+
+    // Which apps this account has connected, as the Rose server reports them. An app that is gone loses its permissions.
+    setApps(who, id, { userId, connected }) {
+      const b = owned(who, id);
+      const same = b.apps?.userId === userId;
+      const allowed = Object.fromEntries(Object.entries(same ? b.apps.allowed : {}).filter(([toolkit]) => connected.includes(toolkit)));
+      const next = { userId, connected, allowed };
+      if (JSON.stringify(next) !== JSON.stringify(b.apps)) save({ ...b, apps: next });
+    },
+    async apps(who, id) {
+      const b = owned(who, id);
+      return Promise.all((b.apps?.connected ?? []).map(async toolkit => {
+        try { return { toolkit, tools: tools ? (await tools.catalog(toolkit)).map(({ input, ...t }) => ({ ...t, description: t.description.slice(0, 200), allowed: allowedIn(b, toolkit).includes(t.slug) })) : null }; }
+        catch (error) { return { toolkit, tools: null, error: error.message }; }
+      }));
+    },
+    setPaused(who, id, paused) {
+      const b = owned(who, id);
+      save({ ...b, policy: { ...b.policy, paused } });
+      log(id, 'audit', paused ? 'server paused' : 'server resumed');
+    },
+    async allowTools(who, id, { toolkit, slugs, allowed }) {
+      owned(who, id);
+      if (!Array.isArray(slugs) || !slugs.length || slugs.length > 2500 || typeof allowed !== 'boolean') fail(400, 'invalid', 'Pick at least one tool call');
+      // Taking permission away must work even when the app service is down.
+      const real = allowed ? new Set((await (tools ?? fail(503, 'unavailable', 'Connected apps are not available right now')).catalog(toolkit)).map(t => t.slug)) : null;
+      const b = owned(who, id);
+      if (!b.apps?.connected.includes(toolkit)) fail(404, 'not_found', 'That app is not connected');
+      if (allowed && !slugs.every(s => real.has(s))) fail(400, 'invalid', 'That app has no such tool call');
+      const now = new Set(allowedIn(b, toolkit));
+      for (const slug of slugs) if (allowed) now.add(slug); else now.delete(slug);
+      save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...now] } } });
+      log(id, 'audit', `${allowed ? 'allowed' : 'blocked'} ${slugs.length === 1 ? slugs[0] : `${slugs.length} ${toolkit} calls`}`);
+    },
 
     listBusinesses: who => businessesFor(who).map(summary).map(({ billing, used, ...rest }) => (who.role === 'client' ? rest : { ...rest, billing, used })),
     createBusiness(who, input) {
@@ -387,13 +505,13 @@ export function createCore({ repo, io, clock = Date.now, baseUrl = '' }) {
       writeFeed();
       return detail(who, id);
     },
-    async createKey(who, id, { name }) {
+    async createKey(who, id, { name, apps = false }) {
       owned(who, id);
       staff(who);
       const secret = token('wgk');
       const hash = await sha256(secret);
       const keyId = uid('key');
-      repo.put('keys', keyId, { id: keyId, business: id, name: clean(name, 60) || 'Test agent', hash, createdAt: clock(), revoked: false });
+      repo.put('keys', keyId, { id: keyId, business: id, name: clean(name, 60) || 'Test agent', apps: apps === true, hash, createdAt: clock(), revoked: false });
       log(id, 'audit', 'agent key created');
       return { key: secret, business: detail(who, id) };
     },

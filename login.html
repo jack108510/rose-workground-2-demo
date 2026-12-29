@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: data:; form-action 'self'; base-uri 'self'"><meta name="robots" content="noindex"><script src="demo/shim.js"></script>
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://logos.composio.dev; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: data:; form-action 'self'; base-uri 'self'"><meta name="robots" content="noindex"><script src="demo/shim.js"></script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
@@ -129,7 +129,7 @@
     const params=new URLSearchParams(location.search);
     const resetToken=params.get('reset')||'';
     const resetEmail=document.getElementById('resetEmail'),resetMessage=document.getElementById('resetMessage'),resetButton=document.getElementById('resetButton');
-    const next=['workground/context.html','workground/?install=self','workground/?section=Settings&settings=support','workground/?section=Settings&settings=claude'].includes(params.get('next'))?params.get('next'):'workground/';
+    const next=['workground/v2.html','workground/context.html','workground/?install=self','workground/?section=Settings&settings=support','workground/?section=Settings&settings=claude'].includes(params.get('next'))?params.get('next'):'workground/';
     const checkoutLeadId=params.get('lead')||params.get('id')||'';
     const signupToken=params.get('invite')||'';
     const checkoutReturn=params.get('checkout')==='return'&&checkoutLeadId;

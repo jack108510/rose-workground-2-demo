@@ -8,11 +8,15 @@
     const { answer } = await import(backend);
     return answer(url.pathname, options);
   };
-  addEventListener('DOMContentLoaded', () => {
-    const email = document.getElementById('email');
-    if (!email || !document.getElementById('loginForm')) return;
-    email.value = 'owner@rose.test';
-    document.getElementById('password').value = 'demo-only-password';
-    document.getElementById('message').textContent = 'Demo: press Sign in. Nothing is checked or sent.';
-  });
+  // No sign-in: the token is not real and only opens this copy.
+  if (!localStorage.getItem('wildroseDashboardToken')) localStorage.setItem('wildroseDashboardToken', 'test');
+  const tag = () => {
+    if (!document.body || document.getElementById('test-copy')) return;
+    const note = document.createElement('p');
+    note.id = 'test-copy';
+    note.textContent = 'Test copy. Connections are pretend and nothing is sent.';
+    note.style.cssText = 'position:fixed;left:50%;bottom:6px;transform:translateX(-50%);margin:0;padding:3px 10px;z-index:99;font:12px system-ui,sans-serif;color:#5d5148;background:#fffaf5;border:1px solid #d8ccc0;border-radius:4px;pointer-events:none';
+    document.body.append(note);
+  };
+  setInterval(tag, 500);
 })();

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: data:; form-action 'self'; base-uri 'self'"><meta name="robots" content="noindex"><script src="../demo/shim.js"></script>
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://logos.composio.dev; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: data:; form-action 'self'; base-uri 'self'"><meta name="robots" content="noindex"><script src="../demo/shim.js"></script>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#f6f0e8" />
@@ -2202,6 +2202,5 @@ function connectCardLabel(kind){return kind==='crm'?'CRM / lead destination':kin
     hydrateRoseAccount=async function(...args){const connected=await hydrateRoseAccountWithUsage.apply(this,args);if(connected){maybeOpenFirstRun();pollAccountInstallStatus();await refreshRoseVoiceMinutes();await refreshBackendConnections();await loadWorkflowRuns();await loadEmailApprovals();await loadRoseReviewNotifications();renderNotificationCenter()}return connected};
     window.addEventListener('focus',()=>{if(accountValidated)refreshRoseVoiceMinutes()});
   </script>
-<link rel="stylesheet" href="../demo/agent-addon.css"><script src="../demo/agent-addon.js"></script>
 </body>
 </html>

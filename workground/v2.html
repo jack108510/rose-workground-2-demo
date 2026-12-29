@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://logos.composio.dev; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: data:; form-action 'self'; base-uri 'self'"><meta name="robots" content="noindex"><script src="../demo/shim.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Rose Workground 2.0</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f0e8;color:#19130f;font:16px system-ui,sans-serif}</style>
+<link rel="stylesheet" href="servers.css?v=1">
+</head>
+<body>
+<p id="status" role="status">Opening Workground 2.0…</p>
+<main id="servers" hidden></main>
+<script>
+// Workground 2.0 is the current Workground page plus the customer-agent add-on.
+// It loads index.html each time rather than keeping a copy, so the two cannot drift apart.
+(async () => {
+  if (!localStorage.getItem('wildroseDashboardToken') && !localStorage.getItem('roseDashboardToken')) {
+    location.replace('../login.html?next=workground/v2.html');
+    return;
+  }
+  // Without a server named, this page lists the account's MCP servers first.
+  const chosen = new URLSearchParams(location.search).get('server') || '';
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(chosen)) {
+    const script = document.createElement('script');
+    script.src = 'servers.js?v=1';
+    document.body.append(script);
+    return;
+  }
+  try {
+    const res = await fetch('index.html', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(res.status);
+    const page = await res.text();
+    const end = page.lastIndexOf('</body>');
+    if (end < 0) throw new Error('unexpected page');
+    const addon = `<link rel="stylesheet" href="agent-addon.css?v=8"><script>window.ROSE_AGENT_SERVICE="";window.ROSE_SERVER_ID=${JSON.stringify(chosen)}<\/script><script src="../demo/connect.js"><\/script><script src="agent-addon.js?v=8"><\/script>`;
+    document.open();
+    document.write((page.slice(0, end) + addon + page.slice(end)).replace('<title>Rose Workground</title>', '<title>Rose Workground 2.0</title>'));
+    document.close();
+  } catch {
+    document.getElementById('status').innerHTML = 'Workground 2.0 could not open. Refresh to try again, or <a href="./">open the current Workground</a>.';
+  }
+})();
+</script>
+</body>
+</html>
