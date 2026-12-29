@@ -40,7 +40,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     const requestsHere = () => core.listRequests(who).filter(r => r.business === id || r.businessId === id);
     if (op === 'state') {
       const b = core.detail(who, id);
-      return { ai: Boolean(ai?.command), business: { policy: b.policy, published: Boolean(b.published), endpoint: b.endpoint, factCount: b.published?.knowledge.length ?? 0 }, requests: requestsHere() };
+      return { ai: Boolean(ai), business: { policy: b.policy, published: Boolean(b.published), endpoint: b.endpoint, factCount: b.published?.knowledge.length ?? 0 }, requests: requestsHere() };
     }
     if (op === 'rules') {
       const max = body.maxAmount;
@@ -59,7 +59,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     // The MCP server as the page draws it: its address, its apps, and every call with its permission.
     const server = async () => {
       const b = core.detail(who, id);
-      return { appsReady, suggests: ai?.recommend ? (ai.saved ? 'saved' : 'live') : '', name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, apps: await core.apps(who, id), keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
+      return { appsReady, name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, apps: await core.apps(who, id), keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
         activity: b.log.filter(e => ['agent_call', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
     };
     if (op === 'server') {
@@ -71,15 +71,6 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       return server();
     }
     if (op === 'allow') { await core.allowTools(who, id, { toolkit: body.toolkit, slugs: body.tools, allowed: body.allowed }); return server(); }
-    if (op === 'recommend') {
-      const app = (await core.apps(who, id)).find(a => a.toolkit === body.toolkit);
-      if (!ai?.recommend || !app?.tools) throw Object.assign(new Error('Suggestions are not available for this tool right now'), { status: 409 });
-      try { return { picks: await ai.recommend(core.detail(who, id), { app: app.toolkit, goal: String(body.goal ?? '').trim().slice(0, 300), tools: app.tools }) }; }
-      catch (error) {
-        console.error('suggest calls:', error.message);
-        throw Object.assign(new Error(/Daily AI limit/.test(error.message) ? 'That is all the suggestions for today' : 'Rose could not think of suggestions just now. Try again.'), { status: 502 });
-      }
-    }
     if (op === 'pause') { core.setPaused(who, id, body.paused === true); return server(); }
     if (op === 'revoke') { core.revokeKey(who, id, { keyId: body.key }); return server(); }
     if (op === 'command') {
