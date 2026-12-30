@@ -52,3 +52,5 @@ export function normalizePolicy(input = {}) {
 
 // Calls that move money or reach other people. When one also changes something, it is never suggested as freely allowed.
 export const REACHES_OUT = /(^|_)(SEND|REPLY|FORWARD|POST|PUBLISH|INVITE|SHARE|PAY|PAYMENTS?|PAYOUTS?|REFUNDS?|CHARGES?|TRANSFERS?|INVOICES?|GIFT|CHECKOUT|SUBSCRIPTIONS?|LOYALTY)(_|$)/i;
+// Calls about who can get in or how an account is run. Rose never puts these in a question: they stay blocked unless the owner turns them on by hand.
+export const ADMIN = /(^|_)(ACL|ACLS|PERMISSIONS?|ROLES?|ADMIN|SECURITY|DELEGATES?|DELEGATION|SETTINGS?|BILLING|AUTH|OAUTH|TOKENS?|API_KEYS?|WEBHOOKS?|CSE|SMIME|IMAP|POP|FORWARDING|AUTO_FORWARDING|USERS?_ADD|MEMBERS?|SHARING|OWNERSHIP)(_|$)/i;

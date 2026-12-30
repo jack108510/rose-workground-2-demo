@@ -106,7 +106,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const group = t => (t.kind === 'read' ? 'read' : t.kind === 'delete' ? 'delete' : core.risky(t) ? 'reach' : 'change');
       const rules = () => [['read', `Do you want agents to look things up in ${name}?`, 'yes'], ['change', `Do you want agents to add or change things in ${name}?`, 'ask'],
         ['reach', `Do you want agents to send things or handle money in ${name}?`, 'ask'], ['delete', `Do you want agents to delete things in ${name}?`, 'no']]
-        .map(([kind, question, suggest]) => ({ question, calls: app.tools.filter(t => group(t) === kind).map(t => t.slug), suggest, yesAllowed: kind === 'read' || kind === 'change' })).filter(q => q.calls.length);
+        .map(([kind, question, suggest]) => ({ question, calls: app.tools.filter(t => group(t) === kind && !core.admin(t)).map(t => t.slug), suggest, yesAllowed: kind === 'read' || kind === 'change' })).filter(q => q.calls.length);
       const reply = (source, questions) => ({ toolkit: app.toolkit, source, questions, total: app.tools.length });
       if (!ai?.questions) return reply('rules', rules());
       try {
