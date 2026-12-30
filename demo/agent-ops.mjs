@@ -93,6 +93,17 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     if (op === 'allow') { await core.allowTools(who, id, { toolkit: body.toolkit, slugs: body.tools, allowed: body.allowed }); return server(); }
     // Light enough for the page to ask every few seconds: only what is waiting and recent answers.
     if (op === 'approvals') return { approvals: core.approvals(who, id).slice(0, 20).map(a => ({ id: a.id, toolkit: a.toolkit, slug: a.slug, args: a.args, state: a.state, createdAt: a.createdAt, expiresAt: a.expiresAt, error: a.error })) };
+    // Rose reads every call of one app and suggests a setting for each. Plain rules when there is no AI or it fails.
+    if (op === 'review') {
+      const app = (await core.apps(who, id)).find(a => a.toolkit === body.toolkit);
+      if (!app?.tools) throw Object.assign(new Error('That tool\'s calls are not available right now'), { status: 409 });
+      const rules = () => app.tools.map(t => ({ slug: t.slug, mode: { read: 'allow', change: 'ask', delete: 'block' }[t.kind] ?? 'block',
+        reason: { read: 'Only looks things up', change: 'Changes things, so you approve each use', delete: 'Deletes things' }[t.kind] ?? 'Unclear, so blocked' }));
+      if (!ai?.review) return { toolkit: app.toolkit, source: 'rules', settings: rules() };
+      try { return { toolkit: app.toolkit, source: 'ai', settings: await ai.review(core.detail(who, id), { app: app.toolkit, tools: app.tools }) }; }
+      catch (error) { console.error('review calls:', error.message); return { toolkit: app.toolkit, source: 'rules', settings: rules() }; }
+    }
+    if (op === 'apply') { await core.applyModes(who, id, { toolkit: body.toolkit, modes: body.modes }); return server(); }
     if (op === 'mode') { await core.setModes(who, id, { toolkit: body.toolkit, slugs: body.tools, mode: body.mode }); return server(); }
     if (op === 'answer') { const out = await core.answerApproval(who, id, { approvalId: body.approval, approve: body.approve === true }); return { ...(await server()), answered: out }; }
     if (op === 'recommend') {

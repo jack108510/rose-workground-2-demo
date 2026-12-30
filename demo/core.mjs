@@ -439,6 +439,24 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...allow] }, ask: { ...(b.apps.ask ?? {}), [toolkit]: [...ask] } } });
       log(id, 'audit', `${{ allow: 'allowed', ask: 'set to ask first', block: 'blocked' }[mode]} ${slugs.length === 1 ? slugs[0] : `${slugs.length} ${toolkit} calls`}`);
     },
+    // Many calls of one app at once, each with its own setting: the owner's "Apply all". All or nothing.
+    async applyModes(who, id, { toolkit, modes }) {
+      owned(who, id);
+      const entries = modes && typeof modes === 'object' && !Array.isArray(modes) ? Object.entries(modes) : [];
+      if (!entries.length || entries.length > 2500 || !entries.every(([, m]) => MODES.includes(m))) fail(400, 'invalid', 'Nothing to apply');
+      const real = new Set((await (tools ?? fail(503, 'unavailable', 'Connected apps are not available right now')).catalog(toolkit)).map(t => t.slug));
+      const b = owned(who, id);
+      if (!b.apps?.connected.includes(toolkit)) fail(404, 'not_found', 'That app is not connected');
+      if (!entries.every(([slug]) => real.has(slug))) fail(400, 'invalid', 'That app has no such tool call');
+      const allow = new Set(allowedIn(b, toolkit)), ask = new Set(askedIn(b, toolkit));
+      for (const [slug, mode] of entries) {
+        allow.delete(slug); ask.delete(slug);
+        if (mode === 'allow') allow.add(slug); else if (mode === 'ask') ask.add(slug);
+      }
+      save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...allow] }, ask: { ...(b.apps.ask ?? {}), [toolkit]: [...ask] } } });
+      const count = m => entries.filter(([, x]) => x === m).length;
+      log(id, 'audit', `${toolkit}: applied ${count('allow')} allowed, ${count('ask')} ask first, ${count('block')} blocked`);
+    },
     // What is waiting for the owner, newest first, with recent answers below.
     approvals(who, id) {
       owned(who, id);
