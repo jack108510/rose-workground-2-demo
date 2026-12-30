@@ -8,6 +8,11 @@ export function plainAnswer(message, apps) {
   const app = apps.find(a => a.tools && (said.includes(flat(a.name)) || said.includes(a.toolkit))) ?? apps.find(a => a.tools && a.name.toLowerCase().split(/\W+/).some(w => w.length > 3 && w !== 'google' && said.includes(w)));
   const base = { mine: true, access: [], change: null, step: null, connect: null, choices: [] };
   const looks = a => `Allow everything that only looks in ${a.name}`;
+  if (/\b(suggest\w*|recommend\w*|ideas?|what should)\b/i.test(message)) {
+    const start = [app, ...apps].find(a => a?.tools?.some(t => t.kind === 'read' && (t.mode ?? (t.allowed ? 'allow' : 'block')) === 'block'));
+    if (start) return { ...base, reply: `A safe place to start is letting agents look things up in ${start.name}. They could answer questions from it, but not add, change or delete anything.`,
+      access: [{ toolkit: start.toolkit, tools: start.tools.filter(t => t.kind === 'read' && (t.mode ?? (t.allowed ? 'allow' : 'block')) === 'block').map(t => t.slug), mode: 'allow' }] };
+  }
   if (!app) return { ...base, reply: apps.length ? `You have ${apps.map(a => a.name).join(', ')} connected. Which one should agents use?` : 'No tools are connected yet. Connect one on the right, then choose what agents may do with it.', choices: apps.filter(a => a.tools).slice(0, 3).map(a => `What can agents do in ${a.name}?`) };
   const set = t => t.mode ?? (t.allowed ? 'allow' : 'block');
   const of = kind => app.tools.filter(t => t.kind === kind), off = of('read').filter(t => set(t) !== 'allow'), on = app.tools.filter(t => set(t) === 'allow'), asks = app.tools.filter(t => set(t) === 'ask');
