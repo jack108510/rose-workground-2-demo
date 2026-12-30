@@ -2,6 +2,23 @@
 const kindOf = text => (/\$\s?\d/.test(text) ? 'price' : /\b(open|closed|hours|am|pm)\b/i.test(text) ? 'hours' : /\b(serve|area)\b/i.test(text) ? 'area' : 'faq');
 const https = website => (/^https:\/\//.test(website) ? website : '');
 
+// The chat without AI: when the AI is down, and in the public test copy. It knows the real lists, and little else.
+export function plainAnswer(message, apps) {
+  const flat = text => text.toLowerCase().replace(/[^a-z0-9]/g, ''), said = flat(message);
+  const app = apps.find(a => a.tools && (said.includes(flat(a.name)) || said.includes(a.toolkit))) ?? apps.find(a => a.tools && a.name.toLowerCase().split(/\W+/).some(w => w.length > 3 && w !== 'google' && said.includes(w)));
+  const base = { mine: true, access: [], change: null, step: null, connect: null, choices: [] };
+  const looks = a => `Allow everything that only looks in ${a.name}`;
+  if (!app) return { ...base, reply: apps.length ? `You have ${apps.map(a => a.name).join(', ')} connected. Which one should agents use?` : 'No tools are connected yet. Connect one on the right, then choose what agents may do with it.', choices: apps.filter(a => a.tools).slice(0, 3).map(a => `What can agents do in ${a.name}?`) };
+  const set = t => t.mode ?? (t.allowed ? 'allow' : 'block');
+  const of = kind => app.tools.filter(t => t.kind === kind), off = of('read').filter(t => set(t) !== 'allow'), on = app.tools.filter(t => set(t) === 'allow'), asks = app.tools.filter(t => set(t) === 'ask');
+  const block = /\b(block|stop|disallow|turn off|never|don.?t|not)\b/i.test(message), open = [...on, ...asks];
+  if (block && /\b(all|everything|any)\b/i.test(message) && open.length) return { ...base, reply: `This would stop agents using ${app.name} completely.`, access: [{ toolkit: app.toolkit, tools: open.map(t => t.slug), mode: 'block' }] };
+  if (!block && /only looks?|read.?only|just (look|read)/i.test(message) && off.length) return { ...base, reply: `These calls can look things up in ${app.name}, but cannot add, change or delete anything.`, access: [{ toolkit: app.toolkit, tools: off.map(t => t.slug), mode: 'allow' }] };
+  const now = [on.length && `${on.length} ${on.length === 1 ? 'is' : 'are'} allowed`, asks.length && `${asks.length} ${asks.length === 1 ? 'asks' : 'ask'} you first`].filter(Boolean).join(' and ');
+  return { ...base, reply: `${app.name} has ${app.tools.length} calls: ${of('read').length} only look, ${of('change').length} add or change things and ${of('delete').length} delete. ${now ? `Right now ${now}` : 'None are allowed yet'}. Press Edit on its card to choose one by one${off.length ? ', or start with the ones that only look' : ''}.`,
+    choices: off.length ? [looks(app)] : [] };
+}
+
 export function agentOperations(core, oldCall, ai = null, appsReady = false) {
   // One sign-in can own several MCP servers. Each call names one; with no name it gets the first, made on first use.
   async function mine(token, serverId) {
@@ -90,16 +107,21 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     if (op === 'pause') { core.setPaused(who, id, body.paused === true); return server(); }
     if (op === 'revoke') { core.revokeKey(who, id, { keyId: body.key }); return server(); }
     if (op === 'command') {
-      if (!ai) return { mine: false };
-      const b = core.detail(who, id), a = b.policy.actions;
+      const b = core.detail(who, id), a = b.policy.actions, message = String(body.message ?? '').slice(0, 1500);
       const rules = { quote: a.quote_request.enabled, booking: a.booking_request.enabled, callback: a.callback_request.enabled, paused: b.policy.paused,
         maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', perDay: a.booking_request.perDay ?? '' };
-      const history = (Array.isArray(body.history) ? body.history : []).slice(-6).map(h => ({ role: h?.role === 'user' ? 'owner' : 'rose', text: String(h?.content ?? '').slice(0, 600) }));
+      const history = (Array.isArray(body.history) ? body.history : []).slice(-10).map(h => ({ role: h?.role === 'user' ? 'owner' : 'rose', text: String(h?.content ?? '').slice(0, 600) }));
       // No names or contact details go to the AI.
       const requests = requestsHere().slice(0, 20).map(r => ({ type: r.type, state: r.state, test: Boolean(r.test), service: String(r.details.service ?? r.details.reason ?? '').slice(0, 120), amount: r.offer?.terms.amount }));
-      try { return await ai.command({ message: String(body.message ?? '').slice(0, 1500), history, rules, published: Boolean(b.published), requests,
-        tools: (await core.apps(who, id)).flatMap(a => (a.tools ?? []).map(t => ({ app: a.toolkit, name: t.slug, kind: t.kind, allowed: t.allowed }))).slice(0, 600) }); }
-      catch (error) { console.error('builder command:', error.message); return { mine: false }; }
+      const named = body.names && typeof body.names === 'object' ? body.names : {};
+      const apps = (await core.apps(who, id)).map(x => ({ ...x, name: String((Object.hasOwn(named, x.toolkit) && named[x.toolkit]) || x.toolkit).slice(0, 40) }));
+      if (!ai?.command) return plainAnswer(message, apps);
+      try { return await ai.command(b, { message, history, rules, published: Boolean(b.published), requests, apps }); }
+      catch (error) {
+        console.error('chat:', error.message);
+        const plain = plainAnswer(message, apps);
+        return { ...plain, reply: `${/Daily AI limit/.test(error.message) ? 'That is all the AI help for today.' : 'My AI did not answer just now, so here is what I can tell you without it.'} ${plain.reply}` };
+      }
     }
     if (op === 'test') {
       // Before the first publish a test still needs the saved prices.
