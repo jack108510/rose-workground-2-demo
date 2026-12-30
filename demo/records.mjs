@@ -54,3 +54,11 @@ export function normalizePolicy(input = {}) {
 export const REACHES_OUT = /(^|_)(SEND|REPLY|FORWARD|POST|PUBLISH|INVITE|SHARE|PAY|PAYMENTS?|PAYOUTS?|REFUNDS?|CHARGES?|TRANSFERS?|INVOICES?|GIFT|CHECKOUT|SUBSCRIPTIONS?|LOYALTY)(_|$)/i;
 // Calls about who can get in or how an account is run. Rose never puts these in a question: they stay blocked unless the owner turns them on by hand.
 export const ADMIN = /(^|_)(ACL|ACLS|PERMISSIONS?|ROLES?|ADMIN|SECURITY|DELEGATES?|DELEGATION|SETTINGS?|BILLING|AUTH|OAUTH|TOKENS?|API_KEYS?|WEBHOOKS?|CSE|SMIME|IMAP|POP|FORWARDING|AUTO_FORWARDING|USERS?_ADD|MEMBERS?|SHARING|OWNERSHIP)(_|$)/i;
+// Rules that act on their own later, such as a Gmail filter that forwards or trashes mail. Making or changing one is left out of questions like admin calls.
+export const AUTO_RULES = /(^GMAIL_.*FILTERS?(_|$))|((^|_)(MAIL|INBOX|MESSAGE)_RULES?(_|$))/i;
+// Changes that touch many things at once.
+export const BULK = /(^|_)(BATCH|BULK|MASS)(_|$)/i;
+// Never put in a suggestion: who can get in, how the account is run, and rules that act on their own.
+export const adminCall = t => ADMIN.test(t.slug) || (t.kind !== 'read' && AUTO_RULES.test(t.slug));
+// Never suggested as freely allowed: deleting, moving money, reaching other people, and bulk changes.
+export const riskyCall = t => t.kind === 'delete' || (t.kind !== 'read' && (REACHES_OUT.test(t.slug) || BULK.test(t.slug)));
