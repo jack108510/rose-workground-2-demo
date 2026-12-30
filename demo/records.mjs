@@ -49,3 +49,6 @@ export function normalizePolicy(input = {}) {
   return { paused: input.paused === true, riskAccepted: risky, actions, answers,
     escalation: { name: clean(to.name, 100), method: clean(to.method, 40), contact: clean(to.contact, 200) } };
 }
+
+// Calls that move money or reach other people. When one also changes something, it is never suggested as freely allowed.
+export const REACHES_OUT = /(^|_)(SEND|REPLY|FORWARD|POST|PUBLISH|INVITE|SHARE|PAY|PAYMENTS?|PAYOUTS?|REFUNDS?|CHARGES?|TRANSFERS?|INVOICES?|GIFT|CHECKOUT|SUBSCRIPTIONS?|LOYALTY)(_|$)/i;

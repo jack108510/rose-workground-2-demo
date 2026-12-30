@@ -1,6 +1,6 @@
 // All of Workground's behaviour. Storage and the outside world are passed in, so the server and the browser demo share it.
 import { apply, createRequest, FINAL, REQUEST_TYPES } from './requests.mjs';
-import { clean, fail, KINDS, normalizeKnowledge, normalizePolicy, normalizeProfile, StoreError } from './records.mjs';
+import { clean, fail, KINDS, normalizeKnowledge, normalizePolicy, normalizeProfile, REACHES_OUT, StoreError } from './records.mjs';
 import { runTemplateTests, TEMPLATES, templateInfo } from './templates.mjs';
 import { publishedBusinessFacts } from './brought/rose-business-grounding.js';
 
@@ -389,6 +389,8 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
 
   return {
     toolList, callTool, detail, writeFeed,
+    // Deletes, moves money or reaches other people: such a call is never suggested as freely allowed.
+    risky: t => t.kind === 'delete' || (t.kind !== 'read' && REACHES_OUT.test(t.slug)),
     idle: async () => { while (pending.size) await Promise.allSettled([...pending]); },
     bySlug: slug => repo.all('businesses').map(([, b]) => b).find(b => b.slug === slug),
     async keyFor(business, secret) {
