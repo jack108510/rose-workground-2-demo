@@ -596,6 +596,21 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       }
     },
 
+    // Deleting an MCP server: the owner types its name to confirm. Its keys stop working at once and its listing goes.
+    // Bookings stay on file so other servers on the same calendar still see those times as taken; the events stay in the calendar.
+    deleteBusiness(who, id, { confirm, wasFirst = false } = {}) {
+      staff(who);
+      const b = owned(who, id);
+      if (String(confirm ?? '').trim() !== b.profile.name) fail(400, 'invalid', 'Type the MCP server\'s name exactly to delete it');
+      for (const coll of ['keys', 'requests', 'approvals', 'log']) for (const [key, doc] of repo.all(coll)) if (doc.business === id || doc.businessId === id) repo.del(coll, key);
+      repo.del('businesses', id);
+      repo.put('deleted', id, { agency: b.agency, name: b.profile.name, slug: b.slug, wasFirst: Boolean(wasFirst), at: clock() });
+      reading.delete(id);
+      writeFeed();
+      const kept = repo.all('bookings').filter(([, x]) => x.business === id && x.state === 'confirmed' && x.end > clock()).length;
+      return { deleted: true, bookingsKept: kept };
+    },
+    deletedFor: who => repo.all('deleted').map(([, d]) => d).filter(d => d.agency === who.agency),
     listBusinesses: who => businessesFor(who).map(summary).map(({ billing, used, ...rest }) => (who.role === 'client' ? rest : { ...rest, billing, used })),
     createBusiness(who, input) {
       staff(who);
