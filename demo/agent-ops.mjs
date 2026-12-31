@@ -189,9 +189,17 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const c = await customers(), message = String(body.message ?? '').trim().slice(0, 1500), r = c.booking.rules, chat = core.chat(who, id);
       if (!message) throw Object.assign(new Error('Write a message first'), { status: 400 });
       const history = chat.turns.slice(-24).map(t => ({ role: t.role, text: t.text.slice(0, 900) }));
+      // Approving the list of services, or a suggestion, is taken as it stands: the AI never retypes it.
+      let gathered = chat.gathered, answered = false;
+      const chosen = [...new Set((Array.isArray(body.services) ? body.services : []).filter(n => typeof n === 'string' && n.trim()).map(n => n.trim().slice(0, 80)))].slice(0, 30);
+      if (chosen.length) { gathered = { ...gathered, services: chosen.map(n => ({ name: n, minutes: gathered?.services?.find(v => v.name === n)?.minutes || '' })) }; answered = true; }
+      // Ticks changed but not approved yet still count when the owner types instead.
+      const ticked = Array.isArray(body.ticked) ? body.ticked.filter(n => typeof n === 'string' && n.trim()).map(n => n.trim().slice(0, 80)).slice(0, 30) : null;
+      const listed = chat.listed && ticked ? [...new Set([...chat.listed.map(v => v.name), ...ticked])].map(n => ({ name: n, on: ticked.includes(n) })) : chat.listed;
+      if (body.accept === true && chat.suggested) { gathered = { ...gathered, ...chat.suggested }; answered = true; }
       const answer = said => {
-        core.addToChat(who, id, [{ role: 'owner', text: message }, { role: 'rose', text: said.reply, offer: { change: said.change ?? null, booking: said.booking ?? null, open: said.open ?? null, step: said.step ?? null, connect: said.connect ?? null, choices: said.choices ?? [] } }],
-          { gathered: said.gathered === undefined ? chat.gathered : said.gathered, suggested: said.suggested });
+        core.addToChat(who, id, [{ role: 'owner', text: message }, { role: 'rose', text: said.reply, offer: { change: said.change ?? null, booking: said.booking ?? null, open: said.open ?? null, step: said.step ?? null, connect: said.connect ?? null, choices: said.choices ?? [], suggested: said.suggested ?? null, pick: said.pick ?? null } }],
+          { gathered: said.gathered === undefined ? gathered : said.gathered, suggested: said.suggested, listed: said.pick });
         return said;
       };
       // How things are, with no customer names or contact details.
@@ -207,7 +215,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         website_says: s?.readAt ? { summary: s.summary, services: s.services, hours: s.hours ?? 'not stated', hours_note: s.hoursNote, area: s.area, how_people_book_now: s.booking } : 'not read',
         published_facts: (b.published?.knowledge ?? []).filter(f => f.kind !== 'never_promise').slice(0, 40).map(f => `${f.kind}: ${f.text}`) };
       let said;
-      try { said = await ai.customers(b, { message, history, now, about, gathered: chat.gathered, suggested: chat.suggested }); }
+      try { said = await ai.customers(b, { message, history, now, about, gathered, suggested: answered ? null : chat.suggested, listed, answered }); }
       catch (error) {
         console.error('chat:', error.message);
         const plain = plainTalk(message, now);

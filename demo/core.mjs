@@ -597,18 +597,18 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     },
 
     // The owner's conversation with Rose about one MCP server. Each server has its own, kept here and deleted with it.
-    chat(who, id) { owned(who, id); return repo.get('chats', id) ?? { turns: [], gathered: null, suggested: null }; },
-    addToChat(who, id, turns, { gathered, suggested }) {
+    chat(who, id) { owned(who, id); return repo.get('chats', id) ?? { turns: [], gathered: null, suggested: null, listed: null }; },
+    addToChat(who, id, turns, { gathered, suggested, listed }) {
       owned(who, id);
       const kept = repo.get('chats', id)?.turns ?? [];
       // Only the newest reply keeps its buttons.
-      repo.put('chats', id, { turns: [...kept.map(({ role, text, at }) => ({ role, text, at })), ...turns.map(t => ({ ...t, at: clock() }))].slice(-80), gathered: gathered ?? null, suggested: suggested ?? null });
+      repo.put('chats', id, { turns: [...kept.map(({ role, text, at }) => ({ role, text, at })), ...turns.map(t => ({ ...t, at: clock() }))].slice(-80), gathered: gathered ?? null, suggested: suggested ?? null, listed: listed ?? null });
     },
     // The owner pressed a button: its offer is used up, and saved booking rules are no longer waiting in the chat.
     settleChat(who, id, { booking = false } = {}) {
       owned(who, id);
       const c = repo.get('chats', id);
-      if (c) repo.put('chats', id, { turns: c.turns.map(({ role, text, at }) => ({ role, text, at })), gathered: booking ? null : c.gathered, suggested: booking ? null : c.suggested });
+      if (c) repo.put('chats', id, { turns: c.turns.map(({ role, text, at }) => ({ role, text, at })), gathered: booking ? null : c.gathered, suggested: booking ? null : c.suggested, listed: booking ? null : c.listed ?? null });
     },
     clearChat(who, id) { owned(who, id); repo.del('chats', id); },
     // Deleting an MCP server: the owner types its name to confirm. Its keys stop working at once and its listing goes.
