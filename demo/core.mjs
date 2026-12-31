@@ -296,18 +296,29 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
   const askedIn = (b, toolkit) => (b.apps?.connected.includes(toolkit) ? b.apps.ask?.[toolkit] ?? [] : []);
   const modeOf = (b, toolkit, slug) => (allowedIn(b, toolkit).includes(slug) ? 'allow' : askedIn(b, toolkit).includes(slug) ? 'ask' : 'block');
   // The gatekeeper. Every agent call to an app is decided here and nowhere else; anything unclear is refused.
+  // The calls the owner set while working on one job. Allow or ask adds them to the job; block takes them out.
+  function withJob(b, job, toolkit, slugs, mode) {
+    if (!job) return b.jobs;
+    const id = clean(job.id, 40), now = b.jobs?.[id] ?? { title: clean(job.title, 60) || 'A job', calls: {} };
+    if (!/^[a-z0-9-]+$/.test(id)) fail(400, 'invalid', 'Unknown job');
+    const set = new Set(now.calls[toolkit] ?? []);
+    for (const slug of slugs) if (mode === 'block') set.delete(slug); else set.add(slug);
+    return { ...(b.jobs ?? {}), [id]: { ...now, calls: { ...now.calls, [toolkit]: [...set] } } };
+  }
+  // An agent made for one job reaches only that job's calls, and still only while they are allowed or ask first.
+  const inJob = (b, caller, toolkit, slug) => !caller?.job || Boolean(b.jobs?.[caller.job]?.calls?.[toolkit]?.includes(slug));
   function decide(b, caller, slug) {
     if (!caller?.apps) return { mode: 'block', why: 'not_allowed' };
-    const toolkit = b.apps?.connected.find(k => modeOf(b, k, slug) !== 'block');
+    const toolkit = b.apps?.connected.find(k => modeOf(b, k, slug) !== 'block' && inJob(b, caller, k, slug));
     if (!toolkit) return { mode: 'block', why: 'not_allowed' };
     if (b.policy.paused) return { mode: 'block', why: 'paused', toolkit };
     return { mode: modeOf(b, toolkit, slug), toolkit };
   }
   const CHECK = { name: 'check_approval', description: 'See whether the business owner approved a call that was waiting for approval, and get its result once it has run.',
     inputSchema: { type: 'object', properties: { approval_id: { type: 'string' } }, required: ['approval_id'] }, annotations: { readOnlyHint: true } };
-  async function appTools(b) {
+  async function appTools(b, caller) {
     if (!tools || !b.apps) return [];
-    const offered = (k, slug) => modeOf(b, k, slug) !== 'block';
+    const offered = (k, slug) => modeOf(b, k, slug) !== 'block' && inJob(b, caller, k, slug);
     const lists = await Promise.all(b.apps.connected.filter(k => allowedIn(b, k).length || askedIn(b, k).length).map(async toolkit => {
       try { return (await tools.catalog(toolkit)).filter(t => offered(toolkit, t.slug)).map(t => ({ ...t, mode: modeOf(b, toolkit, t.slug) })); }
       catch (error) { log(b.id, 'failed_call', `${toolkit}: ${error.message}`); return []; }
@@ -315,14 +326,14 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     const list = lists.flat().map(t => ({ name: t.slug,
       description: t.mode === 'ask' ? `${t.description} The business owner approves each use of this call: it returns an approval_id first; check it with check_approval.` : t.description,
       inputSchema: { ...t.input, type: 'object' }, annotations: { title: t.name, readOnlyHint: t.kind === 'read', destructiveHint: t.kind === 'delete' } }));
-    return list.length && b.apps.connected.some(k => askedIn(b, k).length) ? [...list, CHECK] : list;
+    return list.some(t => /The business owner approves each use/.test(t.description)) ? [...list, CHECK] : list;
   }
   // Only keys the owner made for the business's own agents reach its apps. A customer's agent never does, key or not.
   const toolList = async (business, caller) => {
     const b = business && repo.get('businesses', business.id);
     if (!caller?.apps) return builtIn();
     // The business's own agents get exactly what the owner allowed, with nothing preset beside it.
-    return b && !b.policy.paused ? appTools(b) : [];
+    return b && !b.policy.paused ? appTools(b, caller) : [];
   };
   const appCalls = new Map();
   const APPROVAL_TTL = 60 * 60 * 1000;
@@ -398,7 +409,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     async keyFor(business, secret) {
       const hash = await sha256(secret);
       const found = repo.all('keys').find(([, k]) => k.hash === hash && k.business === business.id && !k.revoked);
-      return found ? { keyId: found[0], apps: found[1].apps === true } : null;
+      return found ? { keyId: found[0], apps: found[1].apps === true, job: found[1].job ?? null } : null;
     },
     logBlocked: (businessId, text, code) => log(businessId, 'blocked', text, { code }),
 
@@ -427,7 +438,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       if (typeof allowed !== 'boolean') fail(400, 'invalid', 'Pick at least one tool call');
       return this.setModes(who, id, { toolkit, slugs, mode: allowed ? 'allow' : 'block' });
     },
-    async setModes(who, id, { toolkit, slugs, mode }) {
+    async setModes(who, id, { toolkit, slugs, mode, job }) {
       owned(who, id);
       if (!Array.isArray(slugs) || !slugs.length || slugs.length > 2500 || !MODES.includes(mode)) fail(400, 'invalid', 'Pick at least one tool call');
       // Blocking must work even when the app service is down.
@@ -440,7 +451,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
         allow.delete(slug); ask.delete(slug);
         if (mode === 'allow') allow.add(slug); else if (mode === 'ask') ask.add(slug);
       }
-      save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...allow] }, ask: { ...(b.apps.ask ?? {}), [toolkit]: [...ask] } } });
+      save({ ...b, apps: { ...b.apps, allowed: { ...b.apps.allowed, [toolkit]: [...allow] }, ask: { ...(b.apps.ask ?? {}), [toolkit]: [...ask] } }, jobs: withJob(b, job, toolkit, slugs, mode) });
       log(id, 'audit', `${{ allow: 'allowed', ask: 'set to ask first', block: 'blocked' }[mode]} ${slugs.length === 1 ? slugs[0] : `${slugs.length} ${toolkit} calls`}`);
     },
     // Many calls of one app at once, each with its own setting: the owner's "Apply all". All or nothing.
@@ -478,9 +489,9 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
         return { state: 'denied' };
       }
       // The rules may have changed since the call was made. It still has to pass the gatekeeper now.
-      const now = decide(b, { apps: true }, a.slug);
       const key = repo.get('keys', a.keyId);
       if (!key || key.revoked) fail(409, 'conflict', 'That agent was removed, so the call cannot run');
+      const now = decide(b, { apps: true, job: key.job ?? null }, a.slug);
       if (now.why === 'paused') fail(409, 'conflict', 'The server is paused. Resume it first');
       if (now.mode === 'block' || now.toolkit !== a.toolkit) fail(409, 'conflict', 'That call is blocked now. Set it to ask or allow first');
       repo.put('approvals', a.id, { ...a, state: 'running', answeredAt: clock() });
@@ -609,13 +620,14 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       writeFeed();
       return detail(who, id);
     },
-    async createKey(who, id, { name, apps = false }) {
-      owned(who, id);
+    async createKey(who, id, { name, apps = false, job = null }) {
+      const b = owned(who, id);
       staff(who);
+      if (job !== null && (!apps || !b.jobs?.[job])) fail(400, 'invalid', 'Set up that job first');
       const secret = token('wgk');
       const hash = await sha256(secret);
       const keyId = uid('key');
-      repo.put('keys', keyId, { id: keyId, business: id, name: clean(name, 60) || 'Test agent', apps: apps === true, hash, createdAt: clock(), revoked: false });
+      repo.put('keys', keyId, { id: keyId, business: id, name: clean(name, 60) || 'Test agent', apps: apps === true, ...(job !== null ? { job } : {}), hash, createdAt: clock(), revoked: false });
       log(id, 'audit', 'agent key created');
       return { key: secret, business: detail(who, id) };
     },

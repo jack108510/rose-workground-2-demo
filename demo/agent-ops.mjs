@@ -1,5 +1,7 @@
 // What the two additions can do. The old account is the sign-in; each MCP server it owns is one business record here.
 const kindOf = text => (/\$\s?\d/.test(text) ? 'price' : /\b(open|closed|hours|am|pm)\b/i.test(text) ? 'hours' : /\b(serve|area)\b/i.test(text) ? 'area' : 'faq');
+import { JOBS, jobById, jobCalls } from './jobs.mjs';
+
 const https = website => (/^https:\/\//.test(website) ? website : '');
 
 // The chat without AI: when the AI is down, and in the public test copy. It knows the real lists, and little else.
@@ -22,6 +24,17 @@ export function plainAnswer(message, apps) {
   const now = [on.length && `${on.length} ${on.length === 1 ? 'is' : 'are'} allowed`, asks.length && `${asks.length} ${asks.length === 1 ? 'asks' : 'ask'} you first`].filter(Boolean).join(' and ');
   return { ...base, reply: `${app.name} has ${app.tools.length} calls: ${of('read').length} only look, ${of('change').length} add or change things and ${of('delete').length} delete. ${now ? `Right now ${now}` : 'None are allowed yet'}. Press Edit on its card to choose one by one${off.length ? ', or start with the ones that only look' : ''}.`,
     choices: off.length ? [looks(app)] : [] };
+}
+
+// A picked job without the AI: the calls of the owner's apps that fit it, reading allowed and the rest ask first.
+export function jobAnswer(job, apps, core) {
+  const base = { mine: true, change: null, step: null, connect: null, choices: [] };
+  const have = apps.filter(a => job.apps.includes(a.toolkit));
+  if (!have.length) return { ...base, access: [], connect: job.apps[0], reply: `To ${job.title.toLowerCase()}, connect one of these first: ${job.apps.slice(0, 4).join(', ')}.` };
+  const access = jobCalls(job, apps, core);
+  if (!access.length) return { ...base, access, reply: `I could not find calls in ${have.map(a => a.name).join(', ')} that fit this job. Use Edit on the tool to pick them yourself.` };
+  const acting = access.some(a => a.mode === 'ask');
+  return { ...base, access, reply: `Here is what agents would need to ${job.title.toLowerCase()}${acting ? ': they look things up on their own and check with you before changing anything' : ', and they change nothing'}.` };
 }
 
 export function agentOperations(core, oldCall, ai = null, appsReady = false) {
@@ -115,7 +128,16 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       } catch (error) { console.error('review calls:', error.message); return reply('rules', rules()); }
     }
     if (op === 'apply') { await core.applyModes(who, id, { toolkit: body.toolkit, modes: body.modes }); return server(); }
-    if (op === 'mode') { await core.setModes(who, id, { toolkit: body.toolkit, slugs: body.tools, mode: body.mode }); return server(); }
+    if (op === 'mode') {
+      const job = jobById(body.job);
+      await core.setModes(who, id, { toolkit: body.toolkit, slugs: body.tools, mode: body.mode, job: job && { id: job.id, title: job.title } });
+      return server();
+    }
+    if (op === 'jobs') {
+      const b = core.detail(who, id), connected = b.apps?.connected ?? [];
+      return { jobs: JOBS.map(j => ({ id: j.id, title: j.title, line: j.line, apps: j.apps, ready: j.apps.filter(k => connected.includes(k)),
+        calls: Object.values(b.jobs?.[j.id]?.calls ?? {}).flat().length, agents: b.keys.filter(k => k.job === j.id).length })) };
+    }
     if (op === 'answer') { const out = await core.answerApproval(who, id, { approvalId: body.approval, approve: body.approve === true }); return { ...(await server()), answered: out }; }
     if (op === 'recommend') {
       const app = (await core.apps(who, id)).find(a => a.toolkit === body.toolkit);
@@ -137,11 +159,14 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const requests = requestsHere().slice(0, 20).map(r => ({ type: r.type, state: r.state, test: Boolean(r.test), service: String(r.details.service ?? r.details.reason ?? '').slice(0, 120), amount: r.offer?.terms.amount }));
       const named = body.names && typeof body.names === 'object' ? body.names : {};
       const apps = (await core.apps(who, id)).map(x => ({ ...x, name: String((Object.hasOwn(named, x.toolkit) && named[x.toolkit]) || x.toolkit).slice(0, 40) }));
-      if (!ai?.command) return plainAnswer(message, apps);
-      try { return await ai.command(b, { message, history, rules, published: Boolean(b.published), requests, apps }); }
+      // A job the owner picked from the buttons. It is context, never the owner's own words.
+      const job = jobById(body.job);
+      const plainly = () => (job ? jobAnswer(job, apps, core) : plainAnswer(message, apps));
+      if (!ai?.command) return plainly();
+      try { return await ai.command(b, { message, history, rules, published: Boolean(b.published), requests, apps, job: job && { title: job.title, what: job.line, apps: job.apps } }); }
       catch (error) {
         console.error('chat:', error.message);
-        const plain = plainAnswer(message, apps);
+        const plain = plainly();
         return { ...plain, reply: `${/Daily AI limit/.test(error.message) ? 'That is all the AI help for today.' : 'My AI did not answer just now, so here is what I can tell you without it.'} ${plain.reply}` };
       }
     }
@@ -160,7 +185,11 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       if (!requestsHere().some(r => r.id === body.id)) throw Object.assign(new Error('Request not found'), { status: 404 });
       return core.act(who, body.id, body);
     }
-    if (op === 'key') return { key: (await core.createKey(who, id, { name: body.name || 'Test agent', apps: body.apps === true })).key };
+    if (op === 'key') {
+      const job = body.job == null ? null : jobById(body.job);
+      if (body.job != null && !job) throw Object.assign(new Error('Unknown job'), { status: 400 });
+      return { key: (await core.createKey(who, id, { name: body.name || job?.title || 'Test agent', apps: body.apps === true, job: job?.id ?? null })).key };
+    }
     throw Object.assign(new Error('Not found'), { status: 404 });
   };
 }
