@@ -116,7 +116,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     const customers = async () => {
       const b = core.detail(who, id), a = b.policy.actions, { rules, bookings } = core.booking(who, id);
       const { reading, site } = core.site(who, id);
-      return { website: siteOf(), site: site || reading ? { host: site?.host ?? '', pages: site?.pages ?? 0, readAt: site?.readAt ?? null, error: site?.error ?? '', reading } : null, ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
+      return { website: siteOf(), site: site || reading ? { host: site?.host ?? '', pages: site?.pages ?? 0, readAt: site?.readAt ?? null, error: site?.error ?? '', services: (site?.services ?? []).map(s => s.name).slice(0, 8), reading } : null, ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
         quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [],
         booking: { rules, bookings: bookings.map(x => ({ id: x.id, state: x.state, service: x.service, start: x.start, end: x.end, timezone: x.timezone, until: x.until, contact: x.contact, notes: x.notes })) },
         requests: requestsHere().filter(r => ['quote_request', 'callback_request'].includes(r.type)).slice(0, 30),
