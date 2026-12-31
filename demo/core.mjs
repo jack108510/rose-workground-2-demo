@@ -596,6 +596,21 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       }
     },
 
+    // The owner's conversation with Rose about one MCP server. Each server has its own, kept here and deleted with it.
+    chat(who, id) { owned(who, id); return repo.get('chats', id) ?? { turns: [], gathered: null, suggested: null }; },
+    addToChat(who, id, turns, { gathered, suggested }) {
+      owned(who, id);
+      const kept = repo.get('chats', id)?.turns ?? [];
+      // Only the newest reply keeps its buttons.
+      repo.put('chats', id, { turns: [...kept.map(({ role, text, at }) => ({ role, text, at })), ...turns.map(t => ({ ...t, at: clock() }))].slice(-80), gathered: gathered ?? null, suggested: suggested ?? null });
+    },
+    // The owner pressed a button: its offer is used up, and saved booking rules are no longer waiting in the chat.
+    settleChat(who, id, { booking = false } = {}) {
+      owned(who, id);
+      const c = repo.get('chats', id);
+      if (c) repo.put('chats', id, { turns: c.turns.map(({ role, text, at }) => ({ role, text, at })), gathered: booking ? null : c.gathered, suggested: booking ? null : c.suggested });
+    },
+    clearChat(who, id) { owned(who, id); repo.del('chats', id); },
     // Deleting an MCP server: the owner types its name to confirm. Its keys stop working at once and its listing goes.
     // Bookings stay on file so other servers on the same calendar still see those times as taken; the events stay in the calendar.
     deleteBusiness(who, id, { confirm, wasFirst = false } = {}) {
@@ -604,6 +619,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       if (String(confirm ?? '').trim() !== b.profile.name) fail(400, 'invalid', 'Type the MCP server\'s name exactly to delete it');
       for (const coll of ['keys', 'requests', 'approvals', 'log']) for (const [key, doc] of repo.all(coll)) if (doc.business === id || doc.businessId === id) repo.del(coll, key);
       repo.del('businesses', id);
+      repo.del('chats', id);
       repo.put('deleted', id, { agency: b.agency, name: b.profile.name, slug: b.slug, wasFirst: Boolean(wasFirst), at: clock() });
       reading.delete(id);
       writeFeed();

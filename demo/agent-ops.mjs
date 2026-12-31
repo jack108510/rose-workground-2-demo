@@ -29,6 +29,7 @@ export function plainAnswer(message, apps) {
 // The chat about customers' agents without AI: when it is down, and in the public test copy.
 export function plainTalk(message, now) {
   const base = { change: null, booking: null, open: null, step: null, connect: null, choices: [] }, say = (reply, more = {}) => ({ ...base, reply, ...more });
+  if (/\b(delet\w*|settings?|address|remove (this|the) (mcp )?server)\b/i.test(message)) return say('That is in Server settings: the address, how to share it, and deleting this MCP server at the bottom.', { open: 'settings' });
   if (/\b(book\w*|appointments?|calendar|schedul\w*|times?)\b/i.test(message)) return now.calendar_connected
     ? say(now.booking?.on ? 'Customers\' agents can book with you now, inside your rules. You can change the rules here.' : 'Customers\' agents could find an open time, hold it and book it. Set your hours and services first.', { open: 'booking' })
     : say('Connect a calendar first. Customers\' agents will only ever see open times, never what is in it.', { connect: 'googlecalendar' });
@@ -107,6 +108,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     };
     if (op === 'rules') {
       const max = body.maxAmount;
+      core.settleChat(who, id);
       return core.savePolicy(who, id, { paused: body.paused, actions: { quote_request: { enabled: body.quote, agentMayDecide: max !== '', maxAmount: max },
         booking_request: { enabled: body.booking, perDay: body.perDay }, callback_request: { enabled: body.callback } } });
     }
@@ -171,7 +173,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     if (op === 'logo') return { logo: core.site(who, id).site?.logo ?? '' };
     if (op === 'savelogo') { core.saveLogo(who, id, body.logo); return customers(); }
     if (op === 'calendars') return { calendars: await core.calendars(who, id) };
-    if (op === 'savebooking') { await link(); core.saveBooking(who, id, body.rules && typeof body.rules === 'object' ? body.rules : {}); return customers(); }
+    if (op === 'savebooking') { await link(); core.saveBooking(who, id, body.rules && typeof body.rules === 'object' ? body.rules : {}); core.settleChat(who, id, { booking: true }); return customers(); }
     if (op === 'answerbooking') { await core.answerBooking(who, id, { booking: String(body.booking), approve: body.approve === true }); return customers(); }
     if (op === 'cancelbooking') { await core.cancelBooking(who, id, { booking: String(body.booking) }); return customers(); }
     // The owner sees exactly the times a customer's agent would. Nothing is held or booked.
@@ -180,13 +182,23 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       if (!out.ok) throw Object.assign(new Error(out.result.message), { status: 409 });
       return out.result;
     }
+    // This server's own conversation with Rose: never another server's, and never the old Workground's.
+    if (op === 'chat') { const c = core.chat(who, id); return { turns: c.turns }; }
+    if (op === 'clearchat') { core.clearChat(who, id); return { turns: [] }; }
     if (op === 'talk') {
-      const c = await customers(), message = String(body.message ?? '').slice(0, 1500), r = c.booking.rules;
-      const history = (Array.isArray(body.history) ? body.history : []).slice(-10).map(h => ({ role: h?.role === 'user' ? 'owner' : 'rose', text: String(h?.content ?? '').slice(0, 600) }));
+      const c = await customers(), message = String(body.message ?? '').trim().slice(0, 1500), r = c.booking.rules, chat = core.chat(who, id);
+      if (!message) throw Object.assign(new Error('Write a message first'), { status: 400 });
+      const history = chat.turns.slice(-24).map(t => ({ role: t.role, text: t.text.slice(0, 900) }));
+      const answer = said => {
+        core.addToChat(who, id, [{ role: 'owner', text: message }, { role: 'rose', text: said.reply, offer: { change: said.change ?? null, booking: said.booking ?? null, open: said.open ?? null, step: said.step ?? null, connect: said.connect ?? null, choices: said.choices ?? [] } }],
+          { gathered: said.gathered === undefined ? chat.gathered : said.gathered, suggested: said.suggested });
+        return said;
+      };
       // How things are, with no customer names or contact details.
       const now = { published: c.published, facts: c.facts, paused: c.paused, quote: c.quote, maxAmount: c.maxAmount, callback: c.callback, calendar_connected: c.apps.includes('googlecalendar'), other_connected_tools: c.apps.filter(k => k !== 'googlecalendar'),
+        waiting_for_owner: c.booking.bookings.filter(x => x.state === 'waiting').length + c.requests.filter(x => x.state === 'waiting_on_business').length, upcoming_bookings: c.booking.bookings.filter(x => x.state === 'confirmed' && x.end > Date.now()).length,
         booking: r ? { on: r.on, services: r.services, hours: r.hours, noticeHours: r.noticeHours, daysAhead: r.daysAhead, gapMinutes: r.gapMinutes, perDay: r.perDay ?? 'no limit', approval: r.approval } : 'not set up' };
-      if (!ai?.customers) return plainTalk(message, now);
+      if (!ai?.customers) return answer(plainTalk(message, now));
       // The very first message waits a little for the website, so Rose does not guess what the business is.
       const work = core.readWebsite(who, id, siteOf());
       if (work && !core.site(who, id).site?.readAt) await Promise.race([work, new Promise(done => setTimeout(done, 15_000).unref?.())]);
@@ -194,12 +206,14 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const about = { name: b.profile.name, website: siteOf(), category: b.profile.category, description: b.profile.description, service_area: b.profile.serviceArea,
         website_says: s?.readAt ? { summary: s.summary, services: s.services, hours: s.hours ?? 'not stated', hours_note: s.hoursNote, area: s.area, how_people_book_now: s.booking } : 'not read',
         published_facts: (b.published?.knowledge ?? []).filter(f => f.kind !== 'never_promise').slice(0, 40).map(f => `${f.kind}: ${f.text}`) };
-      try { return await ai.customers(b, { message, history, now, about, gathered: body.gathered && typeof body.gathered === 'object' ? body.gathered : null }); }
+      let said;
+      try { said = await ai.customers(b, { message, history, now, about, gathered: chat.gathered, suggested: chat.suggested }); }
       catch (error) {
         console.error('chat:', error.message);
         const plain = plainTalk(message, now);
-        return { ...plain, reply: `${/Daily AI limit/.test(error.message) ? 'That is all the AI help for today.' : 'My AI did not answer just now, so here is what I can tell you without it.'} ${plain.reply}` };
+        said = { ...plain, reply: `${/Daily AI limit/.test(error.message) ? 'That is all the AI help for today.' : 'My AI did not answer just now, so here is what I can tell you without it.'} ${plain.reply}` };
       }
+      return answer(said);
     }
     if (op === 'server') { await link(); return server(); }
     if (op === 'allow') { await core.allowTools(who, id, { toolkit: body.toolkit, slugs: body.tools, allowed: body.allowed }); return server(); }
