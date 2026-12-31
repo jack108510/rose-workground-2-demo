@@ -88,7 +88,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     if (op === 'delete') {
       const { who, first } = await mine(token);
       const target = String(body.server ?? '');
-      return core.deleteBusiness(who, target, { confirm: body.confirm, wasFirst: target === first });
+      return await core.deleteBusiness(who, target, { confirm: body.confirm, wasFirst: target === first });
     }
     const { who, business, name, website, first } = await mine(token, body.server);
     if (!business) throw Object.assign(new Error('You have no MCP servers yet. Make one first.'), { status: 404 });
@@ -99,7 +99,16 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       return { ai: Boolean(ai?.command), business: { policy: b.policy, published: Boolean(b.published), endpoint: b.endpoint, factCount: b.published?.knowledge.length ?? 0 }, requests: requestsHere() };
     }
     // Which apps the account has connected, straight from the old server.
+    // Each MCP server has its own tool sign-ins. Only the account's first server may still be on the account's own,
+    // from before; any other server that was is moved to its own and starts with none.
     const link = async () => {
+      const now = core.appsOf(who, id);
+      if (!now.own && !(id === first && now.userId)) core.ownApps(who, id);
+      if (core.appsOf(who, id).own) {
+        const live = await core.ownConnections(who, id);
+        if (live) core.setApps(who, id, { userId: core.appsOf(who, id).userId, connected: [...new Set(live.filter(c => c.status === 'ACTIVE').map(c => c.toolkit))] });
+        return;
+      }
       const { connections = [] } = await oldCall('rose-connections', token, 'GET');
       const live = connections.filter(c => /^(connected|active)$/i.test(c.status || '') && /^[a-z0-9_-]{1,60}$/.test(c.toolkit || '') && c.userId);
       // One account, one Composio user. Anything else is left out rather than guessed.
@@ -140,7 +149,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       return { website: siteOf(), logo: smallLogo(site), bigLogo: Boolean(site?.logo && !smallLogo(site)), site: site || reading ? { host: site?.host ?? '', pages: site?.pages ?? 0, readAt: site?.readAt ?? null, error: site?.error ?? '', services: (site?.services ?? []).map(s => s.name).slice(0, 8), reading } : null, ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint,
         // How customers' agents find the server: the address, the discovery file, and the line for the business's website.
         id: b.id, agentJson: b.lane === 'own' ? '' : b.endpoint.replace(/\/mcp$/, '/agent.json'), snippet: b.snippet, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
-        quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [],
+        quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [], toolsShared: b.apps?.userId ? b.apps?.own !== true : false,
         booking: { rules, bookings: bookings.map(x => ({ id: x.id, state: x.state, service: x.service, start: x.start, end: x.end, timezone: x.timezone, until: x.until, contact: x.contact, notes: x.notes })) },
         requests: requestsHere().filter(r => ['quote_request', 'callback_request'].includes(r.type)).slice(0, 30),
         keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
@@ -169,6 +178,17 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       try { all = await core.toolDirectory(); } catch { error = 'The list of tools could not be loaded. Try again.'; }
       return { connected: core.detail(who, id).apps?.connected ?? [], all: all.map(t => [t.slug, t.name, t.easy ? 1 : 0, t.about]), error };
     }
+    // How a tool connects: a sign-in, or details the owner types (an API key, a token, a user name and password).
+    if (op === 'toolways') return { ways: (await core.toolWays(String(body.toolkit ?? ''))).map(w => ({ mode: w.mode, oauth: w.oauth, label: w.label, fields: w.fields.filter(f => !f.hidden).map(f => ({ name: f.name, value: f.secret ? '' : f.value ?? '', label: f.label, secret: f.secret, required: f.required, about: f.about })) })) };
+    if (op === 'connect') {
+      await link();
+      const out = await core.connectApp(who, id, { toolkit: String(body.toolkit ?? ''), mode: String(body.mode ?? ''), values: body.values });
+      if (out.url) return { url: out.url };
+      await link();
+      return { ...(await customers()), connected: core.appsOf(who, id).connected.includes(String(body.toolkit)) };
+    }
+    // The first server moves off the account's sign-ins. It starts with no tools; booking turns off if it used the calendar.
+    if (op === 'separate') { const lost = core.ownApps(who, id); await link(); return { ...(await customers()), lost }; }
     if (op === 'disconnect') { await link(); await core.disconnectApp(who, id, String(body.toolkit)); await link(); return customers(); }
     if (op === 'logo') return { logo: core.site(who, id).site?.logo ?? '' };
     if (op === 'savelogo') { core.saveLogo(who, id, body.logo); return customers(); }

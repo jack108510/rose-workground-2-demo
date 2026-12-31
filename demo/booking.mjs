@@ -224,7 +224,7 @@ export function createDesk({ repo, tools, clock, uid, log }) {
         const taken = ours(b, rules.calendarId);
         if (taken.filter(x => x.keyId === caller.keyId && x.state === 'held').length >= MAX_HOLDS) fail(429, 'rate_limited', `You already hold ${MAX_HOLDS} times. Confirm or cancel one first`);
         if (clash(rules, [...spans, ...taken], start, end) || dayFull(b, rules, taken, start)) fail(409, 'taken', 'That time is not open any more. Use find_times again');
-        return shown(b, put({ id: uid('bkg'), business: b.id, agency: b.agency, keyId: caller.keyId, state: 'held', service: service.name, start, end, timezone: rules.timezone, calendarId: rules.calendarId, createdAt: clock(), until: clock() + HOLD_MS }));
+        return shown(b, put({ id: uid('bkg'), business: b.id, agency: b.agency, keyId: caller.keyId, state: 'held', service: service.name, start, end, timezone: rules.timezone, calendarId: rules.calendarId, calUser: b.apps.userId, createdAt: clock(), until: clock() + HOLD_MS }));
       } },
     confirm_booking: { description: 'Book a held time, only after your user agrees to the exact time and to sharing their contact details. Safe to repeat: it never books twice.', keyed: true, writes: true,
       input: { booking_id: 'string', contact: 'object', contact_consent: 'boolean', notes: 'string' }, required: ['booking_id', 'contact', 'contact_consent'],
@@ -251,7 +251,8 @@ export function createDesk({ repo, tools, clock, uid, log }) {
     } },
   };
   async function remove(b, x) {
-    const cal = calendar(b);
+    // A booking made before the server moved to its own sign-ins is still in the old calendar.
+    const cal = x.calUser && x.calUser !== b.apps?.userId ? calendarFor(tools, x.calUser) : calendar(b);
     put({ ...x, state: 'cancelling' });
     // Only ever the event this booking made. If it is already gone, that is fine.
     try { await cal.remove(x.calendarId, x.eventId); } catch (error) { if (await cal.find(x.calendarId, x) !== null) { put({ ...x, state: 'confirmed' }); throw error; } }

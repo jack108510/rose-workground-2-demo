@@ -17,7 +17,12 @@ const nowhere = () => { throw Object.assign(new Error('The demo sends nothing ou
 const lists = fetch(new URL('tools.json', import.meta.url)).then(r => r.json());
 // Each tool's real list of calls, from Composio's public docs. No account is connected and nothing is ever run.
 const tools = { directory: async () => Object.keys(await lists).map(slug => ({ slug, name: globalThis.toolMeta?.(slug).name || slug, easy: true, about: /calendar|calendly/.test(slug) ? 'calendar' : '' })),
-  disconnect: async ({ toolkit }) => { data.connected = (data.connected ?? []).filter(k => k !== toolkit); keep(); return 1; }, catalog: async toolkit => (await lists)[toolkit] ?? [], run: async ({ slug }) => {
+  // Each MCP server has its own pretend connections. What is typed for a key is checked for being there, then dropped.
+  ways: async toolkit => (!(await lists)[toolkit] ? [] : [{ mode: 'OAUTH2', oauth: true, label: 'Sign in', fields: [] },
+    ...(toolkit === 'hubspot' ? [{ mode: 'API_KEY', oauth: false, label: 'Private app token', fields: [{ name: 'generic_api_key', label: 'Private app token', secret: true, required: true, about: 'Test copy: type anything, it is not kept.' }] }] : [])]),
+  connections: async userId => (data.own?.[userId] ?? []).map(toolkit => ({ toolkit, status: 'ACTIVE' })),
+  connect: async ({ userId, toolkit }) => { data.own ??= {}; data.own[userId] = [...new Set([...(data.own[userId] ?? []), toolkit])]; keep(); return { status: 'ACTIVE' }; },
+  disconnect: async ({ userId, toolkit }) => { data.connected = (data.connected ?? []).filter(k => k !== toolkit); if (data.own?.[userId]) data.own[userId] = data.own[userId].filter(k => k !== toolkit); keep(); return 1; }, catalog: async toolkit => (await lists)[toolkit] ?? [], run: async ({ slug }) => {
   // One pretend calendar, always free, so the owner can try the rules. Every other call is refused.
   if (slug === 'GOOGLECALENDAR_LIST_CALENDARS') return { ok: true, data: { calendars: [{ id: 'pretend', summary: 'Pretend calendar', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, primary: true }] } };
   if (slug === 'GOOGLECALENDAR_FREE_BUSY_QUERY') return { ok: true, data: { calendars: { pretend: { busy: [] } } } };

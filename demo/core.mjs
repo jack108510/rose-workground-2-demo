@@ -297,6 +297,11 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     annotations: { readOnlyHint: !t.writes && !['send_request', 'respond'].includes(name) } }));
 
   // ---- the business's connected apps ----
+  const waysOf = async toolkit => {
+    if (!/^[a-z0-9_-]{1,60}$/.test(String(toolkit ?? ''))) fail(400, 'invalid', 'Pick a tool');
+    if (!tools?.ways) fail(503, 'unavailable', 'Tools cannot be connected here');
+    try { return await tools.ways(toolkit); } catch { fail(502, 'unavailable', 'That tool\'s ways to connect could not be loaded. Try again.'); }
+  };
   // Every call has one of three settings: allow, ask (the owner approves each use) or block.
   // Nothing is allowed or asked until the owner says so, by name. Calls an app adds later start as blocked.
   const MODES = ['allow', 'ask', 'block'];
@@ -501,12 +506,48 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     cancelBooking: async (who, id, { booking }) => desk.cancel(owned(who, id), booking),
     logBlocked: (businessId, text, code) => log(businessId, 'blocked', text, { code }),
 
+    // ---- each MCP server's own tool sign-ins ----
+    // Every MCP server signs in to its tools as its own Composio user, so one server's connections are never another's.
+    // Only an account's first server can still be on the account's sign-ins from before; it stays so until the owner moves it.
+    appsOf(who, id) { const b = owned(who, id); return { own: b.apps?.own === true, userId: b.apps?.userId ?? '', connected: b.apps?.connected ?? [] }; },
+    ownApps(who, id) {
+      const b = owned(who, id);
+      if (b.apps?.own) return [];
+      const old = b.apps?.userId ?? '', lost = old ? b.apps?.connected ?? [] : [];
+      // Bookings already made stay in the old calendar, so cancelling them keeps using the old sign-in.
+      if (old) for (const [key, x] of repo.all('bookings')) if (x.business === id && !x.calUser) repo.put('bookings', key, { ...x, calUser: old });
+      save({ ...b, apps: { own: true, userId: `wg2-${id}`, connected: [], allowed: {}, ask: {} }, ...(b.booking?.on && lost.includes('googlecalendar') ? { booking: { ...b.booking, on: false } } : {}) });
+      if (lost.length) log(id, 'audit', `connects its own tools now; stopped using ${lost.join(', ')} from the account`);
+      return lost;
+    },
+    async ownConnections(who, id) {
+      const b = owned(who, id);
+      if (!b.apps?.own || !tools?.connections) return null;
+      try { return await tools.connections(b.apps.userId); } catch { return null; }
+    },
+    toolWays: async toolkit => waysOf(toolkit),
+    // What the owner types goes to Composio once, from here. It is never saved, logged or sent back.
+    async connectApp(who, id, { toolkit, mode, values }) {
+      const b = owned(who, id);
+      if (!b.apps?.own) fail(409, 'conflict', 'Connect this MCP server\'s tools separately first');
+      if (!tools?.connect) fail(503, 'unavailable', 'Tools cannot be connected here');
+      const way = (await waysOf(toolkit)).find(w => w.mode === mode) ?? fail(400, 'invalid', 'That is not a way to connect this tool');
+      const given = values && typeof values === 'object' ? values : {}, sent = {};
+      for (const f of way.fields) {
+        const v = (!f.hidden && typeof given[f.name] === 'string' ? given[f.name].trim() : '') || (f.required ? f.value ?? '' : '');
+        if (v.length > 4000) fail(400, 'invalid', `${f.label} is too long`);
+        if (!v && f.required) fail(400, 'invalid', `Fill in ${f.label}`);
+        if (v) sent[f.name] = v;
+      }
+      try { return await tools.connect({ userId: b.apps.userId, toolkit, mode, values: sent }); }
+      catch { fail(502, 'unavailable', way.oauth ? 'The sign-in could not be started. Try again.' : 'It did not connect. Check what you typed and try again.'); }
+    },
     // Which apps this account has connected, as the Rose server reports them. An app that is gone loses its permissions.
     setApps(who, id, { userId, connected }) {
       const b = owned(who, id);
       const same = b.apps?.userId === userId;
       const keep = list => Object.fromEntries(Object.entries(same ? list ?? {} : {}).filter(([toolkit]) => connected.includes(toolkit)));
-      const next = { userId, connected, allowed: keep(b.apps?.allowed), ...(b.apps?.ask || !same ? { ask: keep(b.apps?.ask) } : {}) };
+      const next = { ...(b.apps?.own ? { own: true } : {}), userId, connected, allowed: keep(b.apps?.allowed), ...(b.apps?.ask || !same ? { ask: keep(b.apps?.ask) } : {}) };
       if (JSON.stringify(next) !== JSON.stringify(b.apps)) save({ ...b, apps: next });
     },
     async apps(who, id) {
@@ -613,10 +654,18 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     clearChat(who, id) { owned(who, id); repo.del('chats', id); },
     // Deleting an MCP server: the owner types its name to confirm. Its keys stop working at once and its listing goes.
     // Bookings stay on file so other servers on the same calendar still see those times as taken; the events stay in the calendar.
-    deleteBusiness(who, id, { confirm, wasFirst = false } = {}) {
+    async deleteBusiness(who, id, { confirm, wasFirst = false } = {}) {
       staff(who);
       const b = owned(who, id);
       if (String(confirm ?? '').trim() !== b.profile.name) fail(400, 'invalid', 'Type the MCP server\'s name exactly to delete it');
+      // Its own tool sign-ins go with it. The account's shared ones are never touched.
+      if (b.apps?.own && tools?.connections) {
+        let live;
+        try { live = await tools.connections(b.apps.userId); } catch { fail(502, 'unavailable', 'Its tools could not be checked, so nothing was deleted. Try again.'); }
+        for (const toolkit of new Set(live.map(c => c.toolkit))) {
+          try { await tools.disconnect({ userId: b.apps.userId, toolkit }); } catch { fail(502, 'unavailable', `${toolkit} could not be disconnected, so nothing was deleted. Try again.`); }
+        }
+      }
       for (const coll of ['keys', 'requests', 'approvals', 'log']) for (const [key, doc] of repo.all(coll)) if (doc.business === id || doc.businessId === id) repo.del(coll, key);
       repo.del('businesses', id);
       repo.del('chats', id);
