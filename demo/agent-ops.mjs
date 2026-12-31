@@ -1,5 +1,7 @@
 // What the two additions can do. The old account is the sign-in; each MCP server it owns is one business record here.
 const kindOf = text => (/\$\s?\d/.test(text) ? 'price' : /\b(open|closed|hours|am|pm)\b/i.test(text) ? 'hours' : /\b(serve|area)\b/i.test(text) ? 'area' : 'faq');
+import { siteUrl } from './site.mjs';
+const smallLogo = site => (site?.logo && site.logo.length <= 90_000 ? site.logo : '');
 const https = website => (/^https:\/\//.test(website) ? website : '');
 
 // The chat without AI: when the AI is down, and in the public test copy. It knows the real lists, and little else.
@@ -29,10 +31,10 @@ export function plainTalk(message, now) {
   const base = { change: null, booking: null, open: null, step: null, connect: null, choices: [] }, say = (reply, more = {}) => ({ ...base, reply, ...more });
   if (/\b(book\w*|appointments?|calendar|schedul\w*|times?)\b/i.test(message)) return now.calendar_connected
     ? say(now.booking?.on ? 'Customers\' agents can book with you now, inside your rules. You can change the rules here.' : 'Customers\' agents could find an open time, hold it and book it. Set your hours and services first.', { open: 'booking' })
-    : say('Connect Google Calendar first. Customers\' agents will only ever see open times, never what is in it.', { connect: 'googlecalendar' });
+    : say('Connect a calendar first. Customers\' agents will only ever see open times, never what is in it.', { connect: 'googlecalendar' });
   if (/\b(quotes?|prices?|estimates?)\b/i.test(message)) return say(now.quote ? 'Customers\' agents can ask you for a quote now.' : 'Customers\' agents could ask you for a quote, and you answer each one.', { open: 'quote' });
   if (/\b(call ?backs?|call me|phone)\b/i.test(message)) return say(now.callback ? 'Customers\' agents can ask you to call back now.' : 'Customers\' agents could ask you to get in touch with their user.', { open: 'callback' });
-  if (/\b(questions?|answers?|hours|area|facts)\b/i.test(message)) return say(now.published ? `Customers' agents can ask questions, answered from your ${now.facts} published facts.` : 'Publish first, and customers\' agents can ask about your business.', { open: 'answers' });
+  if (/\b(questions?|answers?|hours|area|facts)\b/i.test(message)) return say(now.published ? `Customers' agents can ask questions, answered from your ${now.facts} published facts.` : 'Check what they may say about your business, then approve it.', { open: 'answers' });
   const next = !now.published ? 'answers' : now.booking?.on ? 'quote' : 'booking';
   return say(`Customers' agents can ask questions, book a time, get a quote or ask for a call back. I would start with ${{ answers: 'answering their questions', booking: 'booking', quote: 'quotes' }[next]}.`, { open: next, choices: ['Let customers\' agents book a time', 'Let customers\' agents ask for a quote'] });
 }
@@ -59,6 +61,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     const approvals = core.approvals(who, b.id).filter(x => x.state === 'waiting').length;
     const { rules, bookings } = core.booking(who, b.id);
     return { published: Boolean(d.published), customers: { answers: Boolean(d.published), booking: Boolean(rules?.on), quote: d.policy.actions.quote_request.enabled, callback: d.policy.actions.callback_request.enabled },
+      website: d.profile.website, logo: smallLogo(core.site(who, b.id).site),
       booked: bookings.filter(x => x.state === 'confirmed' && x.end > Date.now()).length, asking: bookings.filter(x => x.state === 'waiting').length, id: b.id, name: b.name, status: b.status, waiting: b.waiting, asked, approvals, endpoint: d.endpoint, paused: d.policy.paused, apps: connected.length, allowed,
       keys: d.keys.length, lastCall: d.health.lastAgentCall };
   };
@@ -69,7 +72,11 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         const named = String(body.name ?? '').trim().slice(0, 80);
         if (!named) throw Object.assign(new Error('Give the MCP server a name'), { status: 400 });
         if (core.listBusinesses(who).length >= 20) throw Object.assign(new Error('That is the most MCP servers one account can have'), { status: 409 });
-        const made = core.createBusiness(who, { name: named });
+        const given = String(body.website ?? '').trim(), address = siteUrl(given);
+        if (given && !address) throw Object.assign(new Error('That website address does not look right. It should look like example.com'), { status: 400 });
+        const made = core.createBusiness(who, { name: named, website: address });
+        // Read right away, behind the page, so routes and the logo are there when it opens.
+        core.readWebsite(who, made.id, address);
         return { id: made.id };
       }
       return { servers: core.listBusinesses(who).map(b => listing(who, b)) };
@@ -95,8 +102,11 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         booking_request: { enabled: body.booking, perDay: body.perDay }, callback_request: { enabled: body.callback } } });
     }
     // The old account's saved notes become the facts agents are told.
+    const savedNotes = async () => (await oldCall('rose-account-knowledge', token, 'GET')).notes ?? [];
     const sync = async () => {
-      const { notes = [] } = await oldCall('rose-account-knowledge', token, 'GET');
+      // Once the owner has approved a list, that list is what agents are told.
+      if (business.reviewed) return business;
+      const notes = await savedNotes();
       const knowledge = {};
       for (const item of notes) (knowledge[kindOf(item.text)] ??= []).push(item.text.replaceAll('\n', ' '));
       const saved = core.saveProfile(who, id, { baseRevision: business.revision, profile: { ...business.profile, name, website: https(website) } });
@@ -116,7 +126,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     const customers = async () => {
       const b = core.detail(who, id), a = b.policy.actions, { rules, bookings } = core.booking(who, id);
       const { reading, site } = core.site(who, id);
-      return { website: siteOf(), site: site || reading ? { host: site?.host ?? '', pages: site?.pages ?? 0, readAt: site?.readAt ?? null, error: site?.error ?? '', services: (site?.services ?? []).map(s => s.name).slice(0, 8), reading } : null, ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
+      return { website: siteOf(), logo: smallLogo(site), bigLogo: Boolean(site?.logo && !smallLogo(site)), site: site || reading ? { host: site?.host ?? '', pages: site?.pages ?? 0, readAt: site?.readAt ?? null, error: site?.error ?? '', services: (site?.services ?? []).map(s => s.name).slice(0, 8), reading } : null, ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
         quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [],
         booking: { rules, bookings: bookings.map(x => ({ id: x.id, state: x.state, service: x.service, start: x.start, end: x.end, timezone: x.timezone, until: x.until, contact: x.contact, notes: x.notes })) },
         requests: requestsHere().filter(r => ['quote_request', 'callback_request'].includes(r.type)).slice(0, 30),
@@ -126,6 +136,29 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     // Reading the website happens behind the page: it never holds the page up.
     if (op === 'customers') { await link(); core.readWebsite(who, id, siteOf()); return customers(); }
     if (op === 'readsite') { await core.readWebsite(who, id, siteOf(), { now: true }); return customers(); }
+    // Everything known about the business, to check before agents may say it.
+    const notesFor = async () => (await savedNotes()).map(n => ({ kind: kindOf(n.text), text: n.text }));
+    if (op === 'facts') {
+      const work = core.readWebsite(who, id, siteOf());
+      if (work) await Promise.race([work, new Promise(done => setTimeout(done, 30_000).unref?.())]);
+      return core.review(who, id, id === first ? await notesFor() : []);
+    }
+    if (op === 'approve') {
+      const now = core.detail(who, id);
+      if (now.profile.name !== name || (https(siteOf()) && now.profile.website !== https(siteOf()))) core.saveProfile(who, id, { baseRevision: now.revision, profile: { ...now.profile, name, website: https(siteOf()) || now.profile.website } });
+      core.approve(who, id, body.rows, id === first ? await notesFor() : []);
+      return customers();
+    }
+    // The tools behind the server: what is connected, and everything that could be.
+    if (op === 'tools') {
+      await link();
+      let all = [], error = '';
+      try { all = await core.toolDirectory(); } catch { error = 'The list of tools could not be loaded. Try again.'; }
+      return { connected: core.detail(who, id).apps?.connected ?? [], all: all.map(t => [t.slug, t.name, t.easy ? 1 : 0, t.about]), error };
+    }
+    if (op === 'disconnect') { await link(); await core.disconnectApp(who, id, String(body.toolkit)); await link(); return customers(); }
+    if (op === 'logo') return { logo: core.site(who, id).site?.logo ?? '' };
+    if (op === 'savelogo') { core.saveLogo(who, id, body.logo); return customers(); }
     if (op === 'calendars') return { calendars: await core.calendars(who, id) };
     if (op === 'savebooking') { await link(); core.saveBooking(who, id, body.rules && typeof body.rules === 'object' ? body.rules : {}); return customers(); }
     if (op === 'answerbooking') { await core.answerBooking(who, id, { booking: String(body.booking), approve: body.approve === true }); return customers(); }

@@ -1,7 +1,7 @@
 // All of Workground's behaviour. Storage and the outside world are passed in, so the server and the browser demo share it.
 import { apply, createRequest, FINAL, REQUEST_TYPES } from './requests.mjs';
 import { clean, fail, KINDS, normalizeKnowledge, normalizePolicy, normalizeProfile, adminCall, riskyCall, StoreError } from './records.mjs';
-import { readSite, siteUrl } from './site.mjs';
+import { LABELS, labelOf, readSite, siteRows, siteUrl } from './site.mjs';
 import { createDesk, normalizeBooking } from './booking.mjs';
 import { runTemplateTests, TEMPLATES, templateInfo } from './templates.mjs';
 import { publishedBusinessFacts } from './brought/rose-business-grounding.js';
@@ -420,18 +420,61 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       const b = owned(who, id), s = b.site;
       return { reading: reading.has(id), site: s ? structuredClone(s) : null };
     },
+    // What agents may say, for the owner to check: what they approved before, then anything new that was found.
+    review(who, id, notes = []) {
+      const b = owned(who, id), key = r => `${r.label}:${r.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`, before = b.reviewed;
+      const rows = (before?.rows ?? []).map(r => ({ ...r })), seen = new Set([...rows.map(key), ...(before?.left ?? [])]);
+      for (const r of [...notes.map(n => ({ label: labelOf(n.kind), text: clean(n.text.replaceAll('\n', ' '), 480), source: 'Rose' })), ...siteRows(b.site)])
+        if (r.text && !seen.has(key(r))) { seen.add(key(r)); rows.push({ ...r, ...(before ? { isNew: true } : {}) }); }
+      return { rows, host: b.site?.readAt ? b.site.host : '', error: b.site?.error ?? '', approvedAt: before?.at ?? null };
+    },
+    // The owner approved this list. It becomes exactly what agents are told, and goes live.
+    approve(who, id, input, notes = []) {
+      const offered = this.review(who, id, notes).rows, b = owned(who, id), key = r => `${r.label}:${r.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+      const rows = (Array.isArray(input) ? input : []).filter(r => Object.hasOwn(LABELS, r?.label) && typeof r.text === 'string').map(r => ({ label: r.label, text: clean(r.text.replace(/\s+/g, ' ').replaceAll('|', '/'), 480), source: clean(String(r.source || 'owner').replaceAll('|', '/'), 100) })).filter(r => r.text).slice(0, 200);
+      if (!rows.some(r => r.label !== 'Never promise')) fail(400, 'invalid', 'Keep at least one thing agents may say');
+      const kept = new Set(rows.map(key)), of = label => rows.filter(r => r.label === label).map(r => r.text).join('. ');
+      const lines = {};
+      for (const r of rows) (lines[LABELS[r.label]] ??= []).push(`${['About', 'Hours', 'Address', 'Phone', 'Email', 'Service area', 'How to book'].includes(r.label) ? `${r.label}: ` : ''}${r.text} | ${r.source}`);
+      const over = Object.entries(lines).find(([, l]) => l.length > 60);
+      if (over) fail(400, 'invalid', 'That is more than 60 lines of one kind. Remove a few');
+      // What the owner took out or reworded is not offered again.
+      const left = [...new Set([...(b.reviewed?.left ?? []), ...offered.map(key).filter(k => !kept.has(k))])].slice(-400);
+      const saved = save({ ...b, profile: normalizeProfile({ ...b.profile, description: of('About'), location: of('Address'), serviceArea: of('Service area') }), reviewed: { rows, left, at: clock() },
+        knowledge: normalizeKnowledge(Object.fromEntries(Object.entries(lines).map(([k, l]) => [k, l.join('\n')])), b.knowledge, clock()), revision: b.revision + 1 });
+      log(id, 'audit', 'information approved');
+      return this.publish(who, id, { baseRevision: saved.revision });
+    },
+    toolDirectory: async () => (tools?.directory ? tools.directory() : []),
+    async disconnectApp(who, id, toolkit) {
+      const b = owned(who, id);
+      if (!b.apps?.connected.includes(toolkit)) fail(404, 'not_found', 'That tool is not connected');
+      if (!tools?.disconnect) fail(503, 'unavailable', 'Tools cannot be disconnected here');
+      try { await tools.disconnect({ userId: b.apps.userId, toolkit }); } catch (error) { fail(502, 'unavailable', `It could not be disconnected: ${error.message}`); }
+      log(id, 'audit', `${toolkit} disconnected`);
+    },
+    // A big logo is made small once, by the owner's page, and only the small one is kept.
+    saveLogo(who, id, logo) {
+      const b = owned(who, id);
+      if (!b.site?.logo || typeof logo !== 'string' || logo.length > 90_000 || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(logo)) fail(400, 'invalid', 'That is not a small PNG picture');
+      save({ ...b, site: { ...b.site, logo } });
+    },
     // Reads again when the address changed, monthly, or an hour after a failure. `now` is the owner asking for it.
     readWebsite(who, id, address, { now = false } = {}) {
       const b = owned(who, id), url = siteUrl(address), s = b.site;
       if (reading.has(id)) return reading.get(id);
       if (!url || !ai?.readSite || !io.readPage) return null;
       const age = s ? clock() - (s.triedAt ?? 0) : Infinity;
-      if (now ? age < 60_000 : s?.url === url && age < (s.error ? 60 * 60_000 : 30 * DAY)) return null;
+      if (now ? age < 60_000 : s?.url === url && (s.error ? age < 60 * 60_000 : s.v === 3 && age < 30 * DAY)) return null;
       const work = (async () => {
         let next;
         try {
           const found = await readSite(url, io.readPage);
-          next = { ...await ai.readSite(b, found), url, host: found.host, pages: found.pages.length, readAt: clock(), triedAt: clock(), error: '' };
+          let logo = '';
+          for (const link of io.readImage ? found.logos : []) { logo = await io.readImage(link).catch(() => ''); if (logo) break; }
+          // A logo that cannot be fetched this time does not take away the one from before.
+          logo ||= (s?.host === found.host && s.logo) || '';
+          next = { ...await ai.readSite(b, found), v: 3, logo, url, host: found.host, pages: found.pages.length, readAt: clock(), triedAt: clock(), error: '' };
         } catch (error) {
           // What was read before from the same address is still worth having.
           next = { ...(s?.url === url ? s : { url, host: new URL(url).hostname.replace(/^www\./, '') }), triedAt: clock(), error: clean(error.message, 200) };
