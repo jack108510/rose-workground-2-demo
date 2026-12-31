@@ -16,7 +16,12 @@ const repo = {
 const nowhere = () => { throw Object.assign(new Error('The demo sends nothing outside'), { status: 400 }); };
 const lists = fetch(new URL('tools.json', import.meta.url)).then(r => r.json());
 // Each tool's real list of calls, from Composio's public docs. No account is connected and nothing is ever run.
-const tools = { catalog: async toolkit => (await lists)[toolkit] ?? [], run: async () => ({ ok: false, error: 'The test copy runs nothing' }) };
+const tools = { catalog: async toolkit => (await lists)[toolkit] ?? [], run: async ({ slug }) => {
+  // One pretend calendar, always free, so the owner can try the rules. Every other call is refused.
+  if (slug === 'GOOGLECALENDAR_LIST_CALENDARS') return { ok: true, data: { calendars: [{ id: 'pretend', summary: 'Pretend calendar', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, primary: true }] } };
+  if (slug === 'GOOGLECALENDAR_FREE_BUSY_QUERY') return { ok: true, data: { calendars: { pretend: { busy: [] } } } };
+  return { ok: false, error: 'The test copy runs nothing' };
+} };
 // Suggestions Rose's AI really gave for these lists, saved. The page says so, and no AI is called here.
 const picks = fetch(new URL('suggestions.json', import.meta.url)).then(r => r.json());
 const ai = { saved: true, recommend: async (business, { app, tools: calls }) => ((await picks)[app] ?? []).filter(p => calls.some(c => c.slug === p.slug && !c.allowed && c.kind === 'read')) };

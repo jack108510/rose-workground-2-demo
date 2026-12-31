@@ -1,7 +1,5 @@
 // What the two additions can do. The old account is the sign-in; each MCP server it owns is one business record here.
 const kindOf = text => (/\$\s?\d/.test(text) ? 'price' : /\b(open|closed|hours|am|pm)\b/i.test(text) ? 'hours' : /\b(serve|area)\b/i.test(text) ? 'area' : 'faq');
-import { JOBS, jobById, jobCalls } from './jobs.mjs';
-
 const https = website => (/^https:\/\//.test(website) ? website : '');
 
 // The chat without AI: when the AI is down, and in the public test copy. It knows the real lists, and little else.
@@ -26,15 +24,17 @@ export function plainAnswer(message, apps) {
     choices: off.length ? [looks(app)] : [] };
 }
 
-// A picked job without the AI: the calls of the owner's apps that fit it, reading allowed and the rest ask first.
-export function jobAnswer(job, apps, core) {
-  const base = { mine: true, change: null, step: null, connect: null, choices: [] };
-  const have = apps.filter(a => job.apps.includes(a.toolkit));
-  if (!have.length) return { ...base, access: [], connect: job.apps[0], reply: `To ${job.title.toLowerCase()}, connect one of these first: ${job.apps.slice(0, 4).join(', ')}.` };
-  const access = jobCalls(job, apps, core);
-  if (!access.length) return { ...base, access, reply: `I could not find calls in ${have.map(a => a.name).join(', ')} that fit this job. Use Edit on the tool to pick them yourself.` };
-  const acting = access.some(a => a.mode === 'ask');
-  return { ...base, access, reply: `Here is what agents would need to ${job.title.toLowerCase()}${acting ? ': they look things up on their own and check with you before changing anything' : ', and they change nothing'}.` };
+// The chat about customers' agents without AI: when it is down, and in the public test copy.
+export function plainTalk(message, now) {
+  const base = { change: null, booking: null, open: null, step: null, connect: null, choices: [] }, say = (reply, more = {}) => ({ ...base, reply, ...more });
+  if (/\b(book\w*|appointments?|calendar|schedul\w*|times?)\b/i.test(message)) return now.calendar_connected
+    ? say(now.booking?.on ? 'Customers\' agents can book with you now, inside your rules. You can change the rules here.' : 'Customers\' agents could find an open time, hold it and book it. Set your hours and services first.', { open: 'booking' })
+    : say('Connect Google Calendar first. Customers\' agents will only ever see open times, never what is in it.', { connect: 'googlecalendar' });
+  if (/\b(quotes?|prices?|estimates?)\b/i.test(message)) return say(now.quote ? 'Customers\' agents can ask you for a quote now.' : 'Customers\' agents could ask you for a quote, and you answer each one.', { open: 'quote' });
+  if (/\b(call ?backs?|call me|phone)\b/i.test(message)) return say(now.callback ? 'Customers\' agents can ask you to call back now.' : 'Customers\' agents could ask you to get in touch with their user.', { open: 'callback' });
+  if (/\b(questions?|answers?|hours|area|facts)\b/i.test(message)) return say(now.published ? `Customers' agents can ask questions, answered from your ${now.facts} published facts.` : 'Publish first, and customers\' agents can ask about your business.', { open: 'answers' });
+  const next = !now.published ? 'answers' : now.booking?.on ? 'quote' : 'booking';
+  return say(`Customers' agents can ask questions, book a time, get a quote or ask for a call back. I would start with ${{ answers: 'answering their questions', booking: 'booking', quote: 'quotes' }[next]}.`, { open: next, choices: ['Let customers\' agents book a time', 'Let customers\' agents ask for a quote'] });
 }
 
 export function agentOperations(core, oldCall, ai = null, appsReady = false) {
@@ -57,7 +57,9 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     const allowed = Object.entries(d.apps?.allowed ?? {}).filter(([toolkit]) => connected.includes(toolkit)).flatMap(([, calls]) => calls).length;
     const asked = Object.entries(d.apps?.ask ?? {}).filter(([toolkit]) => connected.includes(toolkit)).flatMap(([, calls]) => calls).length;
     const approvals = core.approvals(who, b.id).filter(x => x.state === 'waiting').length;
-    return { id: b.id, name: b.name, status: b.status, waiting: b.waiting, asked, approvals, endpoint: d.endpoint, paused: d.policy.paused, apps: connected.length, allowed,
+    const { rules, bookings } = core.booking(who, b.id);
+    return { published: Boolean(d.published), customers: { answers: Boolean(d.published), booking: Boolean(rules?.on), quote: d.policy.actions.quote_request.enabled, callback: d.policy.actions.callback_request.enabled },
+      booked: bookings.filter(x => x.state === 'confirmed' && x.end > Date.now()).length, asking: bookings.filter(x => x.state === 'waiting').length, id: b.id, name: b.name, status: b.status, waiting: b.waiting, asked, approvals, endpoint: d.endpoint, paused: d.policy.paused, apps: connected.length, allowed,
       keys: d.keys.length, lastCall: d.health.lastAgentCall };
   };
   return async function operation(op, token, body) {
@@ -79,6 +81,14 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const b = core.detail(who, id);
       return { ai: Boolean(ai?.command), business: { policy: b.policy, published: Boolean(b.published), endpoint: b.endpoint, factCount: b.published?.knowledge.length ?? 0 }, requests: requestsHere() };
     }
+    // Which apps the account has connected, straight from the old server.
+    const link = async () => {
+      const { connections = [] } = await oldCall('rose-connections', token, 'GET');
+      const live = connections.filter(c => /^(connected|active)$/i.test(c.status || '') && /^[a-z0-9_-]{1,60}$/.test(c.toolkit || '') && c.userId);
+      // One account, one Composio user. Anything else is left out rather than guessed.
+      const userId = live[0]?.userId ?? '';
+      core.setApps(who, id, { userId, connected: [...new Set(live.filter(c => c.userId === userId && c.toolkit !== 'twilio').map(c => c.toolkit))] });
+    };
     if (op === 'rules') {
       const max = body.maxAmount;
       return core.savePolicy(who, id, { paused: body.paused, actions: { quote_request: { enabled: body.quote, agentMayDecide: max !== '', maxAmount: max },
@@ -100,14 +110,42 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         approvals: core.approvals(who, id).slice(0, 20).map(a => ({ id: a.id, toolkit: a.toolkit, slug: a.slug, args: a.args, state: a.state, createdAt: a.createdAt, expiresAt: a.expiresAt, error: a.error })),
         activity: b.log.filter(e => ['agent_call', 'held', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
     };
-    if (op === 'server') {
-      const { connections = [] } = await oldCall('rose-connections', token, 'GET');
-      const live = connections.filter(c => /^(connected|active)$/i.test(c.status || '') && /^[a-z0-9_-]{1,60}$/.test(c.toolkit || '') && c.userId);
-      // One account, one Composio user. Anything else is left out rather than guessed.
-      const userId = live[0]?.userId ?? '';
-      core.setApps(who, id, { userId, connected: [...new Set(live.filter(c => c.userId === userId && c.toolkit !== 'twilio').map(c => c.toolkit))] });
-      return server();
+    // ---- What customers' agents can do here: the page is built from this ----
+    const customers = async () => {
+      const b = core.detail(who, id), a = b.policy.actions, { rules, bookings } = core.booking(who, id);
+      return { ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
+        quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [],
+        booking: { rules, bookings: bookings.map(x => ({ id: x.id, state: x.state, service: x.service, start: x.start, end: x.end, timezone: x.timezone, until: x.until, contact: x.contact, notes: x.notes })) },
+        requests: requestsHere().filter(r => ['quote_request', 'callback_request'].includes(r.type)).slice(0, 30),
+        keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
+        activity: b.log.filter(e => ['agent_call', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
+    };
+    if (op === 'customers') { await link(); return customers(); }
+    if (op === 'calendars') return { calendars: await core.calendars(who, id) };
+    if (op === 'savebooking') { await link(); core.saveBooking(who, id, body.rules && typeof body.rules === 'object' ? body.rules : {}); return customers(); }
+    if (op === 'answerbooking') { await core.answerBooking(who, id, { booking: String(body.booking), approve: body.approve === true }); return customers(); }
+    if (op === 'cancelbooking') { await core.cancelBooking(who, id, { booking: String(body.booking) }); return customers(); }
+    // The owner sees exactly the times a customer's agent would. Nothing is held or booked.
+    if (op === 'opentimes') {
+      const out = await core.rehearse(who, id, { tool: 'find_times', args: { service: String(body.service ?? ''), days: 14 } });
+      if (!out.ok) throw Object.assign(new Error(out.result.message), { status: 409 });
+      return out.result;
     }
+    if (op === 'talk') {
+      const c = await customers(), message = String(body.message ?? '').slice(0, 1500), r = c.booking.rules;
+      const history = (Array.isArray(body.history) ? body.history : []).slice(-10).map(h => ({ role: h?.role === 'user' ? 'owner' : 'rose', text: String(h?.content ?? '').slice(0, 600) }));
+      // How things are, with no customer names or contact details.
+      const now = { published: c.published, facts: c.facts, paused: c.paused, quote: c.quote, maxAmount: c.maxAmount, callback: c.callback, calendar_connected: c.apps.includes('googlecalendar'), other_connected_tools: c.apps.filter(k => k !== 'googlecalendar'),
+        booking: r ? { on: r.on, services: r.services, hours: r.hours, noticeHours: r.noticeHours, daysAhead: r.daysAhead, gapMinutes: r.gapMinutes, perDay: r.perDay ?? 'no limit', approval: r.approval } : 'not set up' };
+      if (!ai?.customers) return plainTalk(message, now);
+      try { return await ai.customers(core.detail(who, id), { message, history, now }); }
+      catch (error) {
+        console.error('chat:', error.message);
+        const plain = plainTalk(message, now);
+        return { ...plain, reply: `${/Daily AI limit/.test(error.message) ? 'That is all the AI help for today.' : 'My AI did not answer just now, so here is what I can tell you without it.'} ${plain.reply}` };
+      }
+    }
+    if (op === 'server') { await link(); return server(); }
     if (op === 'allow') { await core.allowTools(who, id, { toolkit: body.toolkit, slugs: body.tools, allowed: body.allowed }); return server(); }
     // Light enough for the page to ask every few seconds: only what is waiting and recent answers.
     if (op === 'approvals') return { approvals: core.approvals(who, id).slice(0, 20).map(a => ({ id: a.id, toolkit: a.toolkit, slug: a.slug, args: a.args, state: a.state, createdAt: a.createdAt, expiresAt: a.expiresAt, error: a.error })) };
@@ -128,16 +166,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       } catch (error) { console.error('review calls:', error.message); return reply('rules', rules()); }
     }
     if (op === 'apply') { await core.applyModes(who, id, { toolkit: body.toolkit, modes: body.modes }); return server(); }
-    if (op === 'mode') {
-      const job = jobById(body.job);
-      await core.setModes(who, id, { toolkit: body.toolkit, slugs: body.tools, mode: body.mode, job: job && { id: job.id, title: job.title } });
-      return server();
-    }
-    if (op === 'jobs') {
-      const b = core.detail(who, id), connected = b.apps?.connected ?? [];
-      return { jobs: JOBS.map(j => ({ id: j.id, title: j.title, line: j.line, apps: j.apps, ready: j.apps.filter(k => connected.includes(k)),
-        calls: Object.values(b.jobs?.[j.id]?.calls ?? {}).flat().length, agents: b.keys.filter(k => k.job === j.id).length })) };
-    }
+    if (op === 'mode') { await core.setModes(who, id, { toolkit: body.toolkit, slugs: body.tools, mode: body.mode }); return server(); }
     if (op === 'answer') { const out = await core.answerApproval(who, id, { approvalId: body.approval, approve: body.approve === true }); return { ...(await server()), answered: out }; }
     if (op === 'recommend') {
       const app = (await core.apps(who, id)).find(a => a.toolkit === body.toolkit);
@@ -159,14 +188,11 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const requests = requestsHere().slice(0, 20).map(r => ({ type: r.type, state: r.state, test: Boolean(r.test), service: String(r.details.service ?? r.details.reason ?? '').slice(0, 120), amount: r.offer?.terms.amount }));
       const named = body.names && typeof body.names === 'object' ? body.names : {};
       const apps = (await core.apps(who, id)).map(x => ({ ...x, name: String((Object.hasOwn(named, x.toolkit) && named[x.toolkit]) || x.toolkit).slice(0, 40) }));
-      // A job the owner picked from the buttons. It is context, never the owner's own words.
-      const job = jobById(body.job);
-      const plainly = () => (job ? jobAnswer(job, apps, core) : plainAnswer(message, apps));
-      if (!ai?.command) return plainly();
-      try { return await ai.command(b, { message, history, rules, published: Boolean(b.published), requests, apps, job: job && { title: job.title, what: job.line, apps: job.apps } }); }
+      if (!ai?.command) return plainAnswer(message, apps);
+      try { return await ai.command(b, { message, history, rules, published: Boolean(b.published), requests, apps }); }
       catch (error) {
         console.error('chat:', error.message);
-        const plain = plainly();
+        const plain = plainAnswer(message, apps);
         return { ...plain, reply: `${/Daily AI limit/.test(error.message) ? 'That is all the AI help for today.' : 'My AI did not answer just now, so here is what I can tell you without it.'} ${plain.reply}` };
       }
     }
@@ -185,11 +211,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       if (!requestsHere().some(r => r.id === body.id)) throw Object.assign(new Error('Request not found'), { status: 404 });
       return core.act(who, body.id, body);
     }
-    if (op === 'key') {
-      const job = body.job == null ? null : jobById(body.job);
-      if (body.job != null && !job) throw Object.assign(new Error('Unknown job'), { status: 400 });
-      return { key: (await core.createKey(who, id, { name: body.name || job?.title || 'Test agent', apps: body.apps === true, job: job?.id ?? null })).key };
-    }
+    if (op === 'key') return { key: (await core.createKey(who, id, { name: body.name || 'Test agent', apps: body.apps === true })).key };
     throw Object.assign(new Error('Not found'), { status: 404 });
   };
 }
