@@ -74,7 +74,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       }
       return { servers: core.listBusinesses(who).map(b => listing(who, b)) };
     }
-    const { who, business, name, website } = await mine(token, body.server);
+    const { who, business, name, website, first } = await mine(token, body.server);
     const id = business.id;
     const requestsHere = () => core.listRequests(who).filter(r => r.business === id || r.businessId === id);
     if (op === 'state') {
@@ -111,16 +111,21 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         activity: b.log.filter(e => ['agent_call', 'held', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
     };
     // ---- What customers' agents can do here: the page is built from this ----
+    // The account's website is the first server's; another server has its own or none.
+    const siteOf = () => (id === first && website) || business.profile.website;
     const customers = async () => {
       const b = core.detail(who, id), a = b.policy.actions, { rules, bookings } = core.booking(who, id);
-      return { ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
+      const { reading, site } = core.site(who, id);
+      return { website: siteOf(), site: site || reading ? { host: site?.host ?? '', pages: site?.pages ?? 0, readAt: site?.readAt ?? null, error: site?.error ?? '', reading } : null, ai: Boolean(ai?.customers), name: b.profile.name, endpoint: b.endpoint, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
         quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [],
         booking: { rules, bookings: bookings.map(x => ({ id: x.id, state: x.state, service: x.service, start: x.start, end: x.end, timezone: x.timezone, until: x.until, contact: x.contact, notes: x.notes })) },
         requests: requestsHere().filter(r => ['quote_request', 'callback_request'].includes(r.type)).slice(0, 30),
         keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
         activity: b.log.filter(e => ['agent_call', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
     };
-    if (op === 'customers') { await link(); return customers(); }
+    // Reading the website happens behind the page: it never holds the page up.
+    if (op === 'customers') { await link(); core.readWebsite(who, id, siteOf()); return customers(); }
+    if (op === 'readsite') { await core.readWebsite(who, id, siteOf(), { now: true }); return customers(); }
     if (op === 'calendars') return { calendars: await core.calendars(who, id) };
     if (op === 'savebooking') { await link(); core.saveBooking(who, id, body.rules && typeof body.rules === 'object' ? body.rules : {}); return customers(); }
     if (op === 'answerbooking') { await core.answerBooking(who, id, { booking: String(body.booking), approve: body.approve === true }); return customers(); }
@@ -138,7 +143,14 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
       const now = { published: c.published, facts: c.facts, paused: c.paused, quote: c.quote, maxAmount: c.maxAmount, callback: c.callback, calendar_connected: c.apps.includes('googlecalendar'), other_connected_tools: c.apps.filter(k => k !== 'googlecalendar'),
         booking: r ? { on: r.on, services: r.services, hours: r.hours, noticeHours: r.noticeHours, daysAhead: r.daysAhead, gapMinutes: r.gapMinutes, perDay: r.perDay ?? 'no limit', approval: r.approval } : 'not set up' };
       if (!ai?.customers) return plainTalk(message, now);
-      try { return await ai.customers(core.detail(who, id), { message, history, now }); }
+      // The very first message waits a little for the website, so Rose does not guess what the business is.
+      const work = core.readWebsite(who, id, siteOf());
+      if (work && !core.site(who, id).site?.readAt) await Promise.race([work, new Promise(done => setTimeout(done, 15_000).unref?.())]);
+      const b = core.detail(who, id), s = core.site(who, id).site;
+      const about = { name: b.profile.name, website: siteOf(), category: b.profile.category, description: b.profile.description, service_area: b.profile.serviceArea,
+        website_says: s?.readAt ? { summary: s.summary, services: s.services, hours: s.hours ?? 'not stated', hours_note: s.hoursNote, area: s.area, how_people_book_now: s.booking } : 'not read',
+        published_facts: (b.published?.knowledge ?? []).filter(f => f.kind !== 'never_promise').slice(0, 40).map(f => `${f.kind}: ${f.text}`) };
+      try { return await ai.customers(b, { message, history, now, about, gathered: body.gathered && typeof body.gathered === 'object' ? body.gathered : null }); }
       catch (error) {
         console.error('chat:', error.message);
         const plain = plainTalk(message, now);

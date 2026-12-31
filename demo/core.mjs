@@ -1,6 +1,7 @@
 // All of Workground's behaviour. Storage and the outside world are passed in, so the server and the browser demo share it.
 import { apply, createRequest, FINAL, REQUEST_TYPES } from './requests.mjs';
 import { clean, fail, KINDS, normalizeKnowledge, normalizePolicy, normalizeProfile, adminCall, riskyCall, StoreError } from './records.mjs';
+import { readSite, siteUrl } from './site.mjs';
 import { createDesk, normalizeBooking } from './booking.mjs';
 import { runTemplateTests, TEMPLATES, templateInfo } from './templates.mjs';
 import { publishedBusinessFacts } from './brought/rose-business-grounding.js';
@@ -38,6 +39,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     const mine = repo.all('log').filter(([, e]) => e.business === businessId && (e.kind === 'agent_call') === (kind === 'agent_call'));
     for (const [id] of mine.slice(0, Math.max(0, mine.length - 500))) repo.del('log', id);
   }
+  const reading = new Map();
   const desk = createDesk({ repo, tools, clock, uid, log });
   const logFor = id => repo.all('log').map(([, e]) => e).filter(e => e.business === id).reverse();
   const requestsFor = id => repo.all('requests').map(([, r]) => r).filter(r => r.business === id || r.businessId === id);
@@ -412,6 +414,35 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       const hash = await sha256(secret);
       const found = repo.all('keys').find(([, k]) => k.hash === hash && k.business === business.id && !k.revoked && !k.job); // keys from the short-lived staff jobs no longer work
       return found ? { keyId: found[0], apps: found[1].apps === true } : null;
+    },
+    // ---- the business's own website, read so Rose knows the business ----
+    site(who, id) {
+      const b = owned(who, id), s = b.site;
+      return { reading: reading.has(id), site: s ? structuredClone(s) : null };
+    },
+    // Reads again when the address changed, monthly, or an hour after a failure. `now` is the owner asking for it.
+    readWebsite(who, id, address, { now = false } = {}) {
+      const b = owned(who, id), url = siteUrl(address), s = b.site;
+      if (reading.has(id)) return reading.get(id);
+      if (!url || !ai?.readSite || !io.readPage) return null;
+      const age = s ? clock() - (s.triedAt ?? 0) : Infinity;
+      if (now ? age < 60_000 : s?.url === url && age < (s.error ? 60 * 60_000 : 30 * DAY)) return null;
+      const work = (async () => {
+        let next;
+        try {
+          const found = await readSite(url, io.readPage);
+          next = { ...await ai.readSite(b, found), url, host: found.host, pages: found.pages.length, readAt: clock(), triedAt: clock(), error: '' };
+        } catch (error) {
+          // What was read before from the same address is still worth having.
+          next = { ...(s?.url === url ? s : { url, host: new URL(url).hostname.replace(/^www\./, '') }), triedAt: clock(), error: clean(error.message, 200) };
+        }
+        const latest = repo.get('businesses', id);
+        if (latest) save({ ...latest, site: next });
+        log(id, 'audit', next.error ? `website not read: ${next.error}` : `website read: ${next.host}`);
+      })().finally(() => reading.delete(id));
+      reading.set(id, work);
+      background(work);
+      return work;
     },
     // ---- booking, for the owner ----
     calendars: async (who, id) => desk.calendars(owned(who, id)),
