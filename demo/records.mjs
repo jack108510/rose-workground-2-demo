@@ -42,11 +42,20 @@ export function normalizePolicy(input = {}) {
       maxAmount: number(entry.maxAmount, 1e7), maxDiscountPercent: number(entry.maxDiscountPercent, 100) });
     if (type === 'booking_request') actions[type].perDay = number(entry.perDay, 1000);
   }
+  // The owner's own routes. Each waits for the owner: an agent never decides one.
+  const key = text => clean(text, 60).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40);
+  const custom = (Array.isArray(input.custom) ? input.custom : []).slice(0, 10).map(c => ({
+    id: /^cr_[a-z0-9_]{1,40}$/.test(c?.id ?? '') ? c.id : `cr_${key(c?.title) || 'request'}`,
+    title: clean(c?.title, 80), about: clean(c?.about, 300), enabled: c?.enabled !== false,
+    fields: (Array.isArray(c?.fields) ? c.fields : []).slice(0, 6).map(f => ({ name: key(f?.label ?? f?.name), label: clean(f?.label ?? f?.name, 60) }))
+      .filter((f, i, all) => f.name && f.name !== 'route' && all.findIndex(g => g.name === f.name) === i) })).filter(c => c.title);
+  if (new Set(custom.map(c => c.id)).size !== custom.length) fail(400, 'invalid', 'Two custom routes have the same name');
+  actions.custom_request = { enabled: custom.some(c => c.enabled), agentMayDecide: false };
   const risky = Object.entries(actions).some(([type, a]) => a.enabled && REQUEST_TYPES[type].level === 'change');
   if (risky && input.riskAccepted !== true) fail(400, 'confirm_risk', 'Tick the warning box before turning on actions that change or remove things');
   const answers = Object.fromEntries(Object.keys(KINDS).filter(k => k !== 'never_promise').map(k => [k, input.answers?.[k] !== false]));
   const to = input.escalation ?? {};
-  return { paused: input.paused === true, riskAccepted: risky, actions, answers,
+  return { paused: input.paused === true, riskAccepted: risky, actions, custom, answers,
     escalation: { name: clean(to.name, 100), method: clean(to.method, 40), contact: clean(to.contact, 200) } };
 }
 

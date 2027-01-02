@@ -234,8 +234,11 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       name: p.name, category: p.category, location: p.location, service_area: p.serviceArea, website: p.website, description: p.description,
       verification: badge(b, p), paused: b.policy.paused,
       ...(desk.services(b) && !b.policy.paused ? { bookable_services: desk.services(b), booking: 'Use find_times, then hold_time, then confirm_booking. Use cancel_booking to cancel.' } : {}),
-      actions: Object.entries(REQUEST_TYPES).filter(([type]) => b.policy.actions[type].enabled && !b.policy.paused)
-        .map(([type, t]) => ({ type, needs: [...t.facts, ...(type === 'booking_request' && b.policy.actions[type].perDay !== undefined ? ['date'] : []), 'contact {name, email or phone}', 'contact_consent: true'] })) }) },
+      actions: Object.entries(REQUEST_TYPES).filter(([type]) => type !== 'custom_request' && b.policy.actions[type]?.enabled && !b.policy.paused)
+        .map(([type, t]) => ({ type, needs: [...t.facts, ...(type === 'booking_request' && b.policy.actions[type].perDay !== undefined ? ['date'] : []), 'contact {name, email or phone}', 'contact_consent: true'] }))
+        // The owner's own routes: each one is a custom_request with its route named.
+        .concat(b.policy.paused ? [] : (b.policy.custom ?? []).filter(c => c.enabled).map(c => ({ type: 'custom_request', route: c.id, title: c.title, ...(c.about ? { about: c.about } : {}),
+          needs: [`route: "${c.id}"`, ...c.fields.map(f => `${f.name} (${f.label})`), 'contact {name, email or phone}', 'contact_consent: true'] }))) }) },
     ask: { description: 'Ask about services, prices, hours, area or policies. Uses only facts the business published.', input: { question: 'string' }, run: async ({ b, p, args }) => {
       const question = clean(args.question, 500);
       if (!question) fail(400, 'invalid', 'Missing: question');
@@ -258,7 +261,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       return remaining === null ? { date: args.date, known: false, next: 'No daily limit is set. Send a booking_request and the business will answer.' }
         : { date: args.date, known: true, open: remaining > 0 && !b.policy.paused, remaining };
     } },
-    send_request: { description: 'Send a quote, booking, callback or change request. Get get_business first for the needed details.', keyed: true,
+    send_request: { description: 'Send a quote, booking, callback, change or custom request. Get get_business first for the needed details.', keyed: true,
       input: { type: 'string', details: 'object' }, run: async ({ b, caller, args }) => {
         const type = clean(args.type, 40);
         const open = settled(b).filter(r => r.keyId === caller.keyId && !FINAL.has(r.state)).length;
@@ -708,7 +711,9 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
     },
     // Rules take effect at once, so turning something off or pausing does not wait for publish.
     savePolicy(who, id, input) {
-      save({ ...owned(who, id), policy: normalizePolicy(input) });
+      const b = owned(who, id);
+      // Saving the other rules keeps the owner's own routes unless new ones are given.
+      save({ ...b, policy: normalizePolicy({ custom: b.policy.custom ?? [], ...input }) });
       writeFeed();
       log(id, 'audit', input.paused ? 'rules saved, paused' : 'rules saved');
       return detail(who, id);

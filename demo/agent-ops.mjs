@@ -151,7 +151,9 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         id: b.id, agentJson: b.lane === 'own' ? '' : b.endpoint.replace(/\/mcp$/, '/agent.json'), snippet: b.snippet, paused: b.policy.paused, published: Boolean(b.published), facts: b.published?.knowledge.length ?? 0,
         quote: a.quote_request.enabled, maxAmount: a.quote_request.agentMayDecide ? a.quote_request.maxAmount ?? '' : '', callback: a.callback_request.enabled, apps: b.apps?.connected ?? [], toolsShared: b.apps?.userId ? b.apps?.own !== true : false,
         booking: { rules, bookings: bookings.map(x => ({ id: x.id, state: x.state, service: x.service, start: x.start, end: x.end, timezone: x.timezone, until: x.until, contact: x.contact, notes: x.notes })) },
-        requests: requestsHere().filter(r => ['quote_request', 'callback_request'].includes(r.type)).slice(0, 30),
+        requests: requestsHere().filter(r => ['quote_request', 'callback_request', 'custom_request'].includes(r.type)).slice(0, 30),
+        // The owner's own routes: what agents can ask for, and what they must send.
+        custom: (b.policy.custom ?? []).map(c => ({ id: c.id, title: c.title, about: c.about, enabled: c.enabled, fields: c.fields })),
         keys: b.keys.map(k => ({ id: k.id, name: k.name, apps: k.apps === true, createdAt: k.createdAt })),
         activity: b.log.filter(e => ['agent_call', 'blocked', 'failed_call'].includes(e.kind)).slice(0, 6).map(e => ({ at: e.at, kind: e.kind, detail: e.detail })) };
     };
@@ -274,6 +276,13 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
         console.error('suggest calls:', error.message);
         throw Object.assign(new Error(/Daily AI limit/.test(error.message) ? 'That is all the suggestions for today' : 'Rose could not think of suggestions just now. Try again.'), { status: 502 });
       }
+    }
+    // Add, change or remove the owner's own routes. The whole list is sent; the rest of the rules stay as they are.
+    if (op === 'customroutes') {
+      if (!Array.isArray(body.custom)) throw Object.assign(new Error('Send the list of routes'), { status: 400 });
+      core.settleChat(who, id);
+      core.savePolicy(who, id, { ...core.detail(who, id).policy, custom: body.custom });
+      return customers();
     }
     if (op === 'pause') { core.setPaused(who, id, body.paused === true); return server(); }
     if (op === 'revoke') { core.revokeKey(who, id, { keyId: body.key }); return server(); }

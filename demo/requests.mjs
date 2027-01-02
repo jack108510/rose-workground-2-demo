@@ -24,6 +24,8 @@ export const REQUEST_TYPES = {
   quote_request: { level: 'create', label: 'Quote', facts: ['service', 'location'] },
   booking_request: { level: 'create', label: 'Booking', facts: ['service', 'preferred_time'] },
   callback_request: { level: 'create', label: 'Callback', facts: ['reason'] },
+  // One of the owner's own routes (policy.custom). details.route names it; its own fields are needed too. Never auto-decided.
+  custom_request: { level: 'create', label: 'Request', facts: ['route'] },
   reschedule_request: { level: 'change', label: 'Reschedule', facts: ['booking_reference', 'new_time'] },
   cancel_request: { level: 'change', label: 'Cancel', facts: ['booking_reference'] },
   refund_request: { level: 'change', label: 'Refund', facts: ['booking_reference', 'reason'] },
@@ -31,8 +33,11 @@ export const REQUEST_TYPES = {
 };
 
 const filled = value => typeof value === 'string' && value.trim().length > 0;
-export function missingFacts(type, details) {
+// The owner's route a custom_request names, if it is on.
+export const customRoute = (policy, id) => (policy?.custom ?? []).find(c => c.enabled && c.id === id);
+export function missingFacts(type, details, policy) {
   const missing = REQUEST_TYPES[type].facts.filter(name => !filled(details[name]));
+  if (type === 'custom_request') missing.push(...(customRoute(policy, details.route)?.fields ?? []).map(f => f.name).filter(name => !filled(details[name])));
   const contact = details.contact;
   if (!filled(contact?.name) || !(filled(contact?.email) || filled(contact?.phone))) missing.push('contact');
   if (details.contact_consent !== true) missing.push('contact_consent');
@@ -65,7 +70,8 @@ export function createRequest(policy, { businessId, type, details = {} }, now) {
   if (policy?.paused) fail('paused', 'This business is not taking requests');
   rule(policy, type);
   if (!businessId || !plain(details) || JSON.stringify(details).length > 4000) fail('invalid', 'Invalid request');
-  const missing = missingFacts(type, details);
+  if (type === 'custom_request' && filled(details.route) && !customRoute(policy, details.route)) fail('action_disabled', 'This business has no such request');
+  const missing = missingFacts(type, details, policy);
   if (missing.length) fail('invalid', `Missing: ${missing.join(', ')}`);
   const draft = { id: `req_${randomUUID()}`, businessId, type, details: structuredClone(details), state: 'new',
     version: 0, offer: null, createdAt: now, expiresAt: now + TTL_MS, events: [] };
