@@ -1,7 +1,7 @@
 // All of Workground's behaviour. Storage and the outside world are passed in, so the server and the browser demo share it.
 import { apply, createRequest, FINAL, REQUEST_TYPES } from './requests.mjs';
 import { clean, fail, KINDS, normalizeKnowledge, normalizePolicy, normalizeProfile, adminCall, riskyCall, StoreError } from './records.mjs';
-import { LABELS, labelOf, readSite, siteRows, siteUrl } from './site.mjs';
+import { LABELS, labelOf, readSite, siteRows, siteUrl, tidyPlain } from './site.mjs';
 import { createDesk, normalizeBooking } from './booking.mjs';
 import { runTemplateTests, TEMPLATES, templateInfo } from './templates.mjs';
 import { publishedBusinessFacts } from './brought/rose-business-grounding.js';
@@ -436,6 +436,20 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
         if (r.text && !seen.has(key(r))) { seen.add(key(r)); rows.push({ ...r, ...(before ? { isNew: true } : {}) }); }
       return { rows, host: b.site?.readAt ? b.site.host : '', error: b.site?.error ?? '', approvedAt: before?.at ?? null };
     },
+    // Before the first approval the list is tidied: sorted into sections, one short line each, repeats merged, and
+    // nothing about how agents connect. With AI when there is one; the result is kept until the lines change.
+    async tidyReview(who, id, notes = []) {
+      const out = this.review(who, id, notes);
+      if (out.approvedAt || !out.rows.length) return out;
+      const text = JSON.stringify(out.rows.map(r => [r.label, r.text, r.source]));
+      let h = 2166136261; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
+      const key = `${h.toString(36)}.${text.length}`, b = owned(who, id);
+      if (b.tidied?.key === key) return { ...out, rows: b.tidied.rows };
+      let rows = tidyPlain(out.rows);
+      if (ai?.tidy) { try { rows = await ai.tidy(b, rows, Object.keys(LABELS)); } catch (error) { log(id, 'audit', `AI could not tidy the info, used plain tidying: ${error.message}`); } }
+      save({ ...owned(who, id), tidied: { key, rows } });
+      return { ...out, rows };
+    },
     // The owner approved this list. It becomes exactly what agents are told, and goes live.
     approve(who, id, input, notes = []) {
       const offered = this.review(who, id, notes).rows, b = owned(who, id), key = r => `${r.label}:${r.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
@@ -443,7 +457,7 @@ export function createCore({ repo, io, ai = null, tools = null, clock = Date.now
       if (!rows.some(r => r.label !== 'Never promise')) fail(400, 'invalid', 'Keep at least one thing agents may say');
       const kept = new Set(rows.map(key)), of = label => rows.filter(r => r.label === label).map(r => r.text).join('. ');
       const lines = {};
-      for (const r of rows) (lines[LABELS[r.label]] ??= []).push(`${['About', 'Hours', 'Address', 'Phone', 'Email', 'Service area', 'How to book'].includes(r.label) ? `${r.label}: ` : ''}${r.text} | ${r.source}`);
+      for (const r of rows) (lines[LABELS[r.label]] ??= []).push(`${['About', 'Hours', 'Address', 'Phone', 'Email', 'Service area', 'How to book', 'Privacy'].includes(r.label) ? `${r.label}: ` : ''}${r.text} | ${r.source}`);
       const over = Object.entries(lines).find(([, l]) => l.length > 60);
       if (over) fail(400, 'invalid', 'That is more than 60 lines of one kind. Remove a few');
       // What the owner took out or reworded is not offered again.

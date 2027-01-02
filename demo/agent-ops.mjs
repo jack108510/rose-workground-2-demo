@@ -165,7 +165,7 @@ export function agentOperations(core, oldCall, ai = null, appsReady = false) {
     if (op === 'facts') {
       const work = core.readWebsite(who, id, siteOf());
       if (work) await Promise.race([work, new Promise(done => setTimeout(done, 30_000).unref?.())]);
-      return core.review(who, id, id === first ? await notesFor() : []);
+      return core.tidyReview(who, id, id === first ? await notesFor() : []);
     }
     if (op === 'approve') {
       const now = core.detail(who, id);

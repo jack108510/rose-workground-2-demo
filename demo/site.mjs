@@ -60,8 +60,15 @@ export function hoursText(hours) {
   return runs.map(r => `${name(days[r.start])}${r.end > r.start ? ` to ${name(days[r.end])}` : ''} ${time(r.from)} to ${time(r.to)}`).join(', ');
 }
 // What the owner reviews before agents may say it. Each label belongs to one kind of fact.
-export const LABELS = { About: 'faq', Hours: 'hours', Address: 'area', Phone: 'faq', Email: 'faq', 'Service area': 'area', Services: 'service', Prices: 'price', 'How to book': 'booking_rule', 'Good to know': 'faq', 'Never promise': 'never_promise' };
-export const labelOf = kind => ({ service: 'Services', price: 'Prices', hours: 'Hours', area: 'Service area', booking_rule: 'How to book', never_promise: 'Never promise' }[kind] ?? 'Good to know');
+export const LABELS = { About: 'faq', Hours: 'hours', Address: 'area', Phone: 'faq', Email: 'faq', 'Service area': 'area', Services: 'service', Prices: 'price', 'How to book': 'booking_rule', Privacy: 'policy', 'Good to know': 'faq', 'Never promise': 'never_promise' };
+export const labelOf = kind => ({ service: 'Services', price: 'Prices', hours: 'Hours', area: 'Service area', booking_rule: 'How to book', policy: 'Privacy', never_promise: 'Never promise' }[kind] ?? 'Good to know');
+// How agents reach the business is not something to tell them: they are already connected.
+export const ABOUT_AGENTS = /\/mcp\b|\bmcp (server|address)\b|wildrose bridge|bridge\.wildeautomations|\bconnector\b/i;
+// Without AI: leave out lines about how agents connect, and a line said twice under different sections.
+export function tidyPlain(rows) {
+  const seen = new Set(), flat = t => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return rows.filter(r => r.label === 'Never promise' || !ABOUT_AGENTS.test(r.text)).filter(r => !seen.has(flat(r.text)) && seen.add(flat(r.text)));
+}
 export function siteRows(s) {
   const rows = [], add = (label, text) => { if (text) rows.push({ label, text, source: s.host }); }, said = text => (/^(not stated|none|unknown|n\/a)\b/i.test(text ?? '') ? '' : text);
   if (!s?.readAt) return rows;
